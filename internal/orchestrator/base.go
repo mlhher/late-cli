@@ -14,7 +14,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
+
+// defaultBootstrapGateTimeout bounds how long run() may wait on
+// bootstrapGate before proceeding degraded, so a stuck bootstrap can't
+// wedge the first request or the TUI.
+const defaultBootstrapGateTimeout = 30 * time.Second
 
 // BaseOrchestrator implements common.Orchestrator and manages an agent's run loop.
 type BaseOrchestrator struct {
@@ -43,6 +49,17 @@ type BaseOrchestrator struct {
 	// Max turns configuration
 	maxTurns int
 
+	// bootstrapGate blocks run() until startup work (MCP connect, backend
+	// discovery) completes, so the root orchestrator's first request
+	// advertises tools registered during bootstrap. nil (the default) means
+	// no gate — subagent orchestrators never get it installed.
+	bootstrapGate <-chan struct{}
+
+	// bootstrapGateTimeout bounds the gate wait in run(): a gate that
+	// does not close within it lets the run proceed degraded (with a
+	// diagnostic) instead of wedging the first request or the TUI.
+	bootstrapGateTimeout time.Duration
+
 	// diagnosticsFn receives mid-session diagnostic lines when installed —
 	// main wires it to the live TUI so they surface as a warning toast
 	// instead of a raw fmt.Fprintf(os.Stderr, ...) that would paint text
@@ -64,14 +81,15 @@ func NewBaseOrchestrator(id string, sess *session.Session, middlewares []common.
 		childSeq = sess.SubagentSeq()
 	}
 	return &BaseOrchestrator{
-		id:          id,
-		sess:        sess,
-		middlewares: middlewares,
-		eventCh:     make(chan common.Event, 100),
-		ctx:         context.Background(),
-		stopCh:      make(chan struct{}, 1),
-		maxTurns:    maxTurns,
-		childSeq:    childSeq,
+		id:                   id,
+		sess:                 sess,
+		middlewares:          middlewares,
+		eventCh:              make(chan common.Event, 100),
+		ctx:                  context.Background(),
+		stopCh:               make(chan struct{}, 1),
+		maxTurns:             maxTurns,
+		childSeq:             childSeq,
+		bootstrapGateTimeout: defaultBootstrapGateTimeout,
 	}
 }
 
@@ -106,6 +124,19 @@ func (o *BaseOrchestrator) reportf(format string, args ...any) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, format, args...)
+}
+
+// SetBootstrapGate installs the channel run() waits on before its first
+// request, so no orchestrator request goes out before bootstrap (MCP tool
+// registration) finishes. The channel is closed exactly once; after close
+// the wait is a no-op. A stop requested during the wait aborts the run
+// before any request goes out, and a gate that does not close within
+// bootstrapGateTimeout lets the run proceed (degraded) with a diagnostic.
+// Must be called before the first Submit.
+func (o *BaseOrchestrator) SetBootstrapGate(ready <-chan struct{}) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.bootstrapGate = ready
 }
 
 func (o *BaseOrchestrator) SetContext(ctx context.Context) {
@@ -392,6 +423,53 @@ func (o *BaseOrchestrator) Execute(text string) (string, error) {
 }
 
 func (o *BaseOrchestrator) run() {
+	// The gate wait lives in this worker goroutine, never on the Submit
+	// caller's thread: an interactive submit during bootstrap must not
+	// block the TUI. run() waits on the gate before its first request, so
+	// no request goes out before bootstrap finishes; after the gate
+	// closes, the receive is a no-op, so later runs (and the --prompt
+	// path, whose gate is already closed) pass through immediately.
+	o.mu.RLock()
+	gate := o.bootstrapGate
+	gateTimeout := o.bootstrapGateTimeout
+	o.mu.RUnlock()
+	if gate != nil {
+		stopSignaled := false
+		timedOut := false
+		select {
+		case <-gate:
+		case <-o.stopCh:
+			stopSignaled = true
+		case <-time.After(gateTimeout):
+			timedOut = true
+		}
+		if !stopSignaled && o.IsStopRequested() {
+			// A stop landed in the same instant the gate closed (or the
+			// timeout fired): consume the token here and abort.
+			stopSignaled = true
+		}
+		if stopSignaled {
+			// Stop pressed while waiting on the gate: abort before any LLM
+			// request goes out. We consumed the one-shot stopCh token, so
+			// emit the same signals the end-of-run IsStopRequested() check
+			// would emit (the "idle" that resolves the TUI out of its
+			// stopping state, plus the StopRequestedEvent that marks the
+			// stop as honored).
+			o.eventCh <- common.StatusEvent{ID: o.id, Status: "idle"}
+			o.eventCh <- common.StopRequestedEvent{ID: o.id}
+			o.mu.Lock()
+			o.isRunning = false
+			o.pendingMsgs = nil
+			o.mu.Unlock()
+			return
+		}
+		if timedOut {
+			// Bootstrap did not finish in time: proceed degraded so the
+			// first request and the TUI are not wedged.
+			o.reportf("bootstrap did not finish within %s; proceeding without waiting for it\n", gateTimeout)
+		}
+	}
+
 	o.mu.Lock()
 	o.resetContextIfCancelled()
 	ctx, cancel := context.WithCancel(o.ctx)

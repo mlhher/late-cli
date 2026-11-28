@@ -820,6 +820,15 @@ func main() {
 		toolSync.refresh(p, mcpClient, pluginManager, enabledTools)
 	}
 
+	// bootstrapReady closes when runBootstrap's MCP connections and backend
+	// discovery finish. The root orchestrator's run waits on it (inside its
+	// worker goroutine) so the first request advertises tools registered
+	// during bootstrap; subagent orchestrators never get the gate and never
+	// wait. The --prompt path is unaffected: StartPromptMsg is sent after
+	// runBootstrap returns, so the gate is already closed there.
+	bootstrapReady := make(chan struct{})
+	rootAgent.SetBootstrapGate(bootstrapReady)
+
 	// Wire TUI integration
 	go func() {
 		// Set messenger first
@@ -861,7 +870,7 @@ func main() {
 
 		// Wait only in this background goroutine: the TUI remains usable while
 		// connections and discovery finish, but --prompt needs their results.
-		runBootstrap(p, mcpClient, config, c, subagentClient, sess, enabledTools, pluginManager, toolSync, *suppressThinkingWordsReq, explicitUserLogitBias, explicitSubagentLogitBias, configLoadWarning)
+		runBootstrap(p, mcpClient, config, c, subagentClient, sess, enabledTools, pluginManager, toolSync, *suppressThinkingWordsReq, explicitUserLogitBias, explicitSubagentLogitBias, configLoadWarning, bootstrapReady)
 
 		if *promptReq != "" {
 			p.Send(tui.StartPromptMsg(*promptReq))
@@ -1468,7 +1477,7 @@ func ForwardOrchestratorEvents(p *tea.Program, o common.Orchestrator) {
 // runBootstrap runs startup work (MCP connections and LLM backend discovery)
 // concurrently in the background so the TUI renders immediately. It streams live
 // animated status updates into the UI and completes when all tasks finish.
-func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, c *client.Client, subagentClient *client.Client, sess *session.Session, enabledTools map[string]bool, pluginManager *plugin.PluginManager, toolSync *pluginToolSync, suppressThinkingWords bool, explicitUserLogitBias, explicitSubagentLogitBias map[string]int, configLoadWarning string) {
+func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, c *client.Client, subagentClient *client.Client, sess *session.Session, enabledTools map[string]bool, pluginManager *plugin.PluginManager, toolSync *pluginToolSync, suppressThinkingWords bool, explicitUserLogitBias, explicitSubagentLogitBias map[string]int, configLoadWarning string, bootstrapReady chan struct{}) {
 	var (
 		wg             sync.WaitGroup
 		mu             sync.Mutex
@@ -1600,6 +1609,7 @@ func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, 
 
 	// Wait for all background bootstrap tasks to finish
 	wg.Wait()
+	close(bootstrapReady)
 
 	// Build final summary
 	mu.Lock()
