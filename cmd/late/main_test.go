@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,9 +18,14 @@ import (
 	"late/internal/client"
 	"late/internal/common"
 	appconfig "late/internal/config"
+	"late/internal/executor"
+	"late/internal/mcp"
 	"late/internal/orchestrator"
+	"late/internal/pathutil"
 	"late/internal/plugin"
 	"late/internal/session"
+	"late/internal/skill"
+	"late/internal/tool"
 )
 
 // TestPluginInlineTool_RequiresConfirmation guards the documented contract
@@ -355,12 +362,521 @@ func TestValidateSuppressThinkingWords(t *testing.T) {
 	}
 }
 
+func TestPlannerLimitOrchestratorRegistryHasNoBuiltinTools(t *testing.T) {
+	enabledTools := map[string]bool{
+		"read_file":                 true,
+		"search_content":            true,
+		"find_files":                true,
+		"bash":                      true,
+		"write_file":                true,
+		"target_edit":               true,
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+	}
+	limitedTools := make(map[string]bool)
+	for toolName := range enabledTools {
+		limitedTools[toolName] = false
+	}
+	limitedTools["write_implementation_plan"] = true
+	limitedTools["create_todos"] = true
+	limitedTools["list_todos"] = true
+	limitedTools["finish_todo"] = true
+
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+	histPath := filepath.Join(t.TempDir(), "history.json")
+	sess := session.New(c, histPath, nil, "", false)
+	executor.RegisterTools(sess.Registry, limitedTools)
+
+	plannerTools := []string{"write_implementation_plan", "create_todos", "list_todos", "finish_todo"}
+	for _, registered := range sess.Registry.All() {
+		name := registered.Name()
+		isPlannerTool := false
+		for _, toolName := range plannerTools {
+			if name == toolName {
+				isPlannerTool = true
+			}
+		}
+		if name != "activate_skill" && name != "skill_read_reference" && !isPlannerTool {
+			t.Errorf("tool %q must not be registered for the planner-limited orchestrator", name)
+		}
+	}
+	for _, toolName := range plannerTools {
+		if sess.Registry.Get(toolName) == nil {
+			t.Errorf("planner tool %q must be registered for the planner-limited orchestrator", toolName)
+		}
+	}
+
+	skillDirs := []string{}
+	if userSkillsDir, err := pathutil.LateSkillsDir(); err == nil {
+		skillDirs = append(skillDirs, userSkillsDir)
+	}
+	skillDirs = append(skillDirs, pathutil.LateProjectSkillsDir())
+	skills, _ := skill.DiscoverSkills(skillDirs)
+	if len(skills) > 0 {
+		for _, name := range []string{"activate_skill", "skill_read_reference"} {
+			if sess.Registry.Get(name) == nil {
+				t.Errorf("skill tool %q must be registered for the planner-limited orchestrator", name)
+			}
+		}
+	}
+}
+
+type fakeTool struct {
+	name   string
+	output string
+}
+
+func (f fakeTool) Name() string                { return f.name }
+func (f fakeTool) Description() string         { return "fake tool" }
+func (f fakeTool) Parameters() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (f fakeTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	return f.output, nil
+}
+func (f fakeTool) RequiresConfirmation(args json.RawMessage) bool { return false }
+func (f fakeTool) CallString(args json.RawMessage) string         { return "" }
+
+func plannerLimitedMainTools(enabledTools map[string]bool) map[string]bool {
+	mainTools := make(map[string]bool)
+	for k := range enabledTools {
+		mainTools[k] = false
+	}
+	mainTools["write_implementation_plan"] = true
+	mainTools["create_todos"] = true
+	mainTools["list_todos"] = true
+	mainTools["finish_todo"] = true
+	mainTools["write_file"] = false
+	mainTools["target_edit"] = false
+	return mainTools
+}
+
+func flagOffMainTools(enabledTools map[string]bool) map[string]bool {
+	mainTools := make(map[string]bool)
+	for k, v := range enabledTools {
+		mainTools[k] = v
+	}
+	mainTools["write_implementation_plan"] = true
+	mainTools["create_todos"] = true
+	mainTools["list_todos"] = true
+	mainTools["finish_todo"] = true
+	mainTools["write_file"] = false
+	mainTools["target_edit"] = false
+	return mainTools
+}
+
+func buildPlannerLimitedRootSession(t *testing.T, enabledTools map[string]bool) *session.Session {
+	t.Helper()
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+	sess := session.New(c, "", nil, "", false)
+	executor.RegisterTools(sess.Registry, plannerLimitedMainTools(enabledTools), "Orchestrator")
+	sess.Registry.Register(tool.SpawnSubagentTool{})
+	return sess
+}
+
+func discoveredSkillTools(t *testing.T) map[string]bool {
+	t.Helper()
+	skillDirs := []string{}
+	if userSkillsDir, err := pathutil.LateSkillsDir(); err == nil {
+		skillDirs = append(skillDirs, userSkillsDir)
+	}
+	skillDirs = append(skillDirs, pathutil.LateProjectSkillsDir())
+	skills, _ := skill.DiscoverSkills(skillDirs)
+	if len(skills) == 0 {
+		return nil
+	}
+	return map[string]bool{"activate_skill": true, "skill_read_reference": true}
+}
+
+func assertExactToolSet(t *testing.T, reg *tool.Registry, expected map[string]bool) {
+	t.Helper()
+	for _, tl := range reg.All() {
+		if !expected[tl.Name()] {
+			t.Errorf("tool %q must not be registered", tl.Name())
+		}
+	}
+	for name := range expected {
+		if reg.Get(name) == nil {
+			t.Errorf("tool %q must be registered", name)
+		}
+	}
+}
+
+func writeTestSkill(t *testing.T, projectDir, name, script string) {
+	t.Helper()
+	skillDir := filepath.Join(projectDir, ".late", "skills", name)
+	if err := os.MkdirAll(filepath.Join(skillDir, "scripts"), 0755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", filepath.Join(skillDir, "scripts"), err)
+	}
+	skillFile := filepath.Join(skillDir, "SKILL.md")
+	content := fmt.Sprintf("---\nname: %s\ndescription: test skill\n---\nSkill %s instructions.\n", name, name)
+	if err := os.WriteFile(skillFile, []byte(content), 0644); err != nil {
+		t.Fatalf("WriteFile(%s): %v", skillFile, err)
+	}
+	scriptPath := filepath.Join(skillDir, "scripts", script)
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho "+name+"_ran\n"), 0755); err != nil {
+		t.Fatalf("WriteFile(%s): %v", scriptPath, err)
+	}
+}
+
+func TestPlannerLimitOrchestratorRegistryExactToolSet(t *testing.T) {
+	enabledTools := map[string]bool{
+		"read_file":                 true,
+		"search_content":            true,
+		"find_files":                true,
+		"bash":                      true,
+		"write_file":                true,
+		"target_edit":               true,
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+	}
+	sess := buildPlannerLimitedRootSession(t, enabledTools)
+
+	expected := map[string]bool{
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+		"spawn_subagent":            true,
+	}
+	for name := range discoveredSkillTools(t) {
+		expected[name] = true
+	}
+	assertExactToolSet(t, sess.Registry, expected)
+
+	for _, tl := range sess.Registry.All() {
+		switch tl.(type) {
+		case *mcp.ToolAdapter, tool.ExternalBinaryTool, pluginInlineTool:
+			t.Errorf("tool %q of type %T must not be registered for the planner-limited orchestrator", tl.Name(), tl)
+		}
+	}
+}
+
+func TestPlannerLimitOrchestratorHiddenToolsUnreachable(t *testing.T) {
+	enabledTools := map[string]bool{
+		"bash":                      true,
+		"write_file":                true,
+		"target_edit":               true,
+		"write_implementation_plan": true,
+	}
+	sess := buildPlannerLimitedRootSession(t, enabledTools)
+
+	subagentRegistry := tool.NewRegistry()
+	subagentRegistry.Register(tool.NewExternalBinaryTool("external_binary", "/bin/true", "external binary"))
+	subagentRegistry.Register(pluginInlineTool{
+		name:   "plugin_inline",
+		runner: func(ctx context.Context, call client.ToolCall) (string, error) { return "inline_ok", nil },
+	})
+	subagentRegistry.Register(fakeTool{name: "graph-rag__list_files", output: "mcp_ok"})
+
+	ctx := context.Background()
+	if _, err := subagentRegistry.Get("external_binary").Execute(ctx, json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("external tool registered only in the subagent registry failed to execute: %v", err)
+	}
+
+	hiddenToolNames := []string{"bash", "write_file", "target_edit", "external_binary", "plugin_inline", "graph-rag__list_files"}
+	for _, name := range hiddenToolNames {
+		if sess.Registry.Get(name) != nil {
+			t.Fatalf("tool %q must not be in the planner-limited orchestrator registry", name)
+		}
+		if _, err := sess.ExecuteTool(ctx, client.ToolCall{
+			ID:       "call_1",
+			Function: client.FunctionCall{Name: name, Arguments: `{}`},
+		}); err == nil {
+			t.Fatalf("tool %q must not be executable from the planner-limited orchestrator session", name)
+		}
+	}
+}
+
+func TestPlannerLimitForcesSpawnSubagentWhenSubagentsDisabled(t *testing.T) {
+	enableSubagentsReq := false
+	limitPlannerReq := true
+	enableSubagents := enableSubagentsReq || limitPlannerReq
+
+	enabledTools := map[string]bool{
+		"read_file":                 true,
+		"search_content":            true,
+		"find_files":                true,
+		"bash":                      true,
+		"write_file":                true,
+		"target_edit":               true,
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+	}
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+	sess := session.New(c, "", nil, "", false)
+	executor.RegisterTools(sess.Registry, plannerLimitedMainTools(enabledTools), "Orchestrator")
+	if enableSubagents {
+		sess.Registry.Register(tool.SpawnSubagentTool{})
+	}
+
+	if sess.Registry.Get("spawn_subagent") == nil {
+		t.Fatal("spawn_subagent must be registered for the planner-limited orchestrator even when --enable-subagents is off")
+	}
+	spawnDef := false
+	for _, def := range sess.GetToolDefinitions() {
+		if def.Function.Name == "spawn_subagent" {
+			spawnDef = true
+		}
+	}
+	if !spawnDef {
+		t.Fatal("spawn_subagent must be advertised in the planner-limited orchestrator tool definitions even when --enable-subagents is off")
+	}
+}
+
+func TestFlagOffOrchestratorAndSubagentToolSetsUnchanged(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+	writeTestSkill(t, tmp, "deepskill", "run.sh")
+
+	enabledTools := map[string]bool{
+		"read_file":                 true,
+		"search_content":            true,
+		"find_files":                true,
+		"bash":                      true,
+		"write_file":                true,
+		"target_edit":               true,
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+	}
+	mainTools := flagOffMainTools(enabledTools)
+	externalTools := map[string]common.ExternalTool{
+		"external_binary": {Path: "/bin/true"},
+	}
+	inlineTool := pluginInlineTool{
+		name:   "plugin_inline",
+		runner: func(ctx context.Context, call client.ToolCall) (string, error) { return "inline_ok", nil },
+	}
+
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+	sess := session.New(c, "", nil, "", false)
+	executor.RegisterTools(sess.Registry, mainTools, "Orchestrator")
+	executor.RegisterExternalTools(sess.Registry, externalTools)
+	sess.Registry.Register(inlineTool)
+	sess.Registry.Register(tool.SpawnSubagentTool{})
+
+	subagentRegistry := tool.NewRegistry()
+	executor.RegisterTools(subagentRegistry, mainTools, "Orchestrator")
+	executor.RegisterExternalTools(subagentRegistry, externalTools)
+	subagentRegistry.Register(inlineTool)
+	linkSkillScriptInheritance(sess.Registry, subagentRegistry)
+
+	ctx := context.Background()
+	if _, err := sess.ExecuteTool(ctx, client.ToolCall{
+		ID:       "call_1",
+		Function: client.FunctionCall{Name: "activate_skill", Arguments: `{"name":"deepskill"}`},
+	}); err != nil {
+		t.Fatalf("activate_skill: %v", err)
+	}
+
+	expectedRoot := map[string]bool{
+		"read_file":                 true,
+		"search_content":            true,
+		"find_files":                true,
+		"bash":                      true,
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+		"external_binary":           true,
+		"plugin_inline":             true,
+		"spawn_subagent":            true,
+		"skill_deepskill_run_sh":    true,
+	}
+	for name := range discoveredSkillTools(t) {
+		expectedRoot[name] = true
+	}
+	assertExactToolSet(t, sess.Registry, expectedRoot)
+
+	mockSession := session.New(c, filepath.Join(tmp, "mock-session.json"), nil, "mock system prompt", true)
+	parent := orchestrator.NewBaseOrchestrator(common.MainAgentID, mockSession, nil, 10)
+	child, err := agent.NewSubagentOrchestrator(c, "test goal", nil, "coder", enabledTools, false, false, 10, "", false, parent, nil, subagentRegistry)
+	if err != nil {
+		t.Fatalf("NewSubagentOrchestrator: %v", err)
+	}
+	childBase, ok := child.(*orchestrator.BaseOrchestrator)
+	if !ok {
+		t.Fatalf("Expected BaseOrchestrator, got %T", child)
+	}
+
+	expectedChild := map[string]bool{
+		"read_file":              true,
+		"search_content":         true,
+		"find_files":             true,
+		"bash":                   true,
+		"write_file":             true,
+		"target_edit":            true,
+		"external_binary":        true,
+		"plugin_inline":          true,
+		"skill_deepskill_run_sh": true,
+	}
+	for name := range discoveredSkillTools(t) {
+		expectedChild[name] = true
+	}
+	assertExactToolSet(t, childBase.Registry(), expectedChild)
+}
+
+func TestPlannerLimitChildOfFilteredParentSeesAllInheritedTools(t *testing.T) {
+	enabledTools := map[string]bool{
+		"read_file":                 true,
+		"search_content":            true,
+		"find_files":                true,
+		"bash":                      true,
+		"write_file":                true,
+		"target_edit":               true,
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+	}
+	sess := buildPlannerLimitedRootSession(t, enabledTools)
+
+	subagentRegistry := tool.NewRegistry()
+	executor.RegisterTools(subagentRegistry, plannerLimitedMainTools(enabledTools), "Orchestrator")
+	executor.RegisterExternalTools(subagentRegistry, map[string]common.ExternalTool{
+		"external_binary": {Path: "/bin/true"},
+	})
+	subagentRegistry.Register(pluginInlineTool{
+		name:   "plugin_inline",
+		runner: func(ctx context.Context, call client.ToolCall) (string, error) { return "inline_ok", nil },
+	})
+	subagentRegistry.Register(fakeTool{name: "graph-rag__list_files", output: "mcp_ok"})
+
+	for _, name := range []string{"external_binary", "plugin_inline", "graph-rag__list_files"} {
+		if sess.Registry.Get(name) != nil {
+			t.Fatalf("tool %q must not be in the planner-limited orchestrator registry", name)
+		}
+	}
+
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+	mockSession := session.New(c, filepath.Join(t.TempDir(), "mock-session.json"), nil, "mock system prompt", true)
+	parent := orchestrator.NewBaseOrchestrator(common.MainAgentID, mockSession, nil, 10)
+	child, err := agent.NewSubagentOrchestrator(c, "test goal", nil, "coder", enabledTools, false, false, 10, "", false, parent, nil, subagentRegistry)
+	if err != nil {
+		t.Fatalf("NewSubagentOrchestrator: %v", err)
+	}
+	childBase, ok := child.(*orchestrator.BaseOrchestrator)
+	if !ok {
+		t.Fatalf("Expected BaseOrchestrator, got %T", child)
+	}
+	childSess := childBase.Session()
+
+	for _, name := range []string{"read_file", "search_content", "find_files", "bash", "write_file", "target_edit", "external_binary", "plugin_inline", "graph-rag__list_files"} {
+		if childSess.Registry.Get(name) == nil {
+			t.Fatalf("child of the filtered parent must see tool %q", name)
+		}
+	}
+
+	ctx := context.Background()
+	if _, err := childSess.ExecuteTool(ctx, client.ToolCall{
+		ID:       "call_1",
+		Function: client.FunctionCall{Name: "external_binary", Arguments: `{}`},
+	}); err != nil {
+		t.Fatalf("child must execute the inherited external tool: %v", err)
+	}
+	if out, err := childSess.ExecuteTool(ctx, client.ToolCall{
+		ID:       "call_2",
+		Function: client.FunctionCall{Name: "plugin_inline", Arguments: `{}`},
+	}); err != nil {
+		t.Fatalf("child must execute the inherited inline tool: %v", err)
+	} else if out != "inline_ok" {
+		t.Fatalf("inline tool output = %q, want inline_ok", out)
+	}
+	if out, err := childSess.ExecuteTool(ctx, client.ToolCall{
+		ID:       "call_3",
+		Function: client.FunctionCall{Name: "graph-rag__list_files", Arguments: `{}`},
+	}); err != nil {
+		t.Fatalf("child must execute the inherited MCP tool: %v", err)
+	} else if out != "mcp_ok" {
+		t.Fatalf("MCP tool output = %q, want mcp_ok", out)
+	}
+}
+
+func TestPlannerLimitSkillActivationReachesSubagentRegistryAndChild(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+	writeTestSkill(t, tmp, "deepskill", "run.sh")
+
+	enabledTools := map[string]bool{
+		"bash":                      true,
+		"write_file":                true,
+		"target_edit":               true,
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+	}
+	mainTools := plannerLimitedMainTools(enabledTools)
+
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+	sess := session.New(c, "", nil, "", false)
+	subagentRegistry := tool.NewRegistry()
+	executor.RegisterTools(subagentRegistry, mainTools, "Orchestrator")
+	executor.RegisterTools(sess.Registry, mainTools, "Orchestrator")
+	linkSkillScriptInheritance(sess.Registry, subagentRegistry)
+	sess.Registry.Register(tool.SpawnSubagentTool{})
+
+	ctx := context.Background()
+	if out, err := sess.ExecuteTool(ctx, client.ToolCall{
+		ID:       "call_1",
+		Function: client.FunctionCall{Name: "activate_skill", Arguments: `{"name":"deepskill"}`},
+	}); err != nil {
+		t.Fatalf("activate_skill: %v", err)
+	} else if !strings.Contains(out, "activated") {
+		t.Fatalf("activate_skill output = %q, want the skill activation message", out)
+	}
+
+	const scriptName = "skill_deepskill_run_sh"
+	if sess.Registry.Get(scriptName) == nil {
+		t.Fatalf("activated skill script %q must be in the orchestrator registry", scriptName)
+	}
+	if subagentRegistry.Get(scriptName) == nil {
+		t.Fatalf("activated skill script %q must be in the subagent registry", scriptName)
+	}
+	if out, err := sess.ExecuteTool(ctx, client.ToolCall{
+		ID:       "call_2",
+		Function: client.FunctionCall{Name: scriptName, Arguments: `{}`},
+	}); err != nil {
+		t.Fatalf("orchestrator must execute the activated skill script: %v", err)
+	} else if strings.TrimSpace(out) != "deepskill_ran" {
+		t.Fatalf("skill script output = %q, want deepskill_ran", out)
+	}
+
+	mockSession := session.New(c, filepath.Join(tmp, "mock-session.json"), nil, "mock system prompt", true)
+	parent := orchestrator.NewBaseOrchestrator(common.MainAgentID, mockSession, nil, 10)
+	child, err := agent.NewSubagentOrchestrator(c, "test goal", nil, "coder", enabledTools, false, false, 10, "", false, parent, nil, subagentRegistry)
+	if err != nil {
+		t.Fatalf("NewSubagentOrchestrator: %v", err)
+	}
+	childBase, ok := child.(*orchestrator.BaseOrchestrator)
+	if !ok {
+		t.Fatalf("Expected BaseOrchestrator, got %T", child)
+	}
+	if childBase.Registry().Get(scriptName) == nil {
+		t.Fatalf("child spawned after skill activation must inherit %q", scriptName)
+	}
+	if out, err := childBase.Session().ExecuteTool(ctx, client.ToolCall{
+		ID:       "call_3",
+		Function: client.FunctionCall{Name: scriptName, Arguments: `{}`},
+	}); err != nil {
+		t.Fatalf("child must execute the inherited skill script: %v", err)
+	} else if strings.TrimSpace(out) != "deepskill_ran" {
+		t.Fatalf("child skill script output = %q, want deepskill_ran", out)
+	}
+}
+
 func TestBuildMiddlewares_SubagentInheritsPluginHooks(t *testing.T) {
 	c := client.NewClient(client.Config{BaseURL: "http://localhost:9931"})
 	parentSess := session.New(c, "", nil, "parent prompt", false)
 	parent := orchestrator.NewBaseOrchestrator("parent", parentSess, nil, 10)
 
-	child, err := agent.NewSubagentOrchestrator(c, "subagent goal", nil, "coder", map[string]bool{"bash": true}, false, false, 10, "", false, parent, nil)
+	child, err := agent.NewSubagentOrchestrator(c, "subagent goal", nil, "coder", map[string]bool{"bash": true}, false, false, 10, "", false, parent, nil, nil)
 	if err != nil {
 		t.Fatalf("NewSubagentOrchestrator: %v", err)
 	}
@@ -443,7 +959,7 @@ func TestRunBootstrap_DynamicLogitBias(t *testing.T) {
 
 	// Run bootstrap with suppressThinkingWords enabled
 	bootstrapReady := make(chan struct{})
-	runBootstrap(nil, nil, nil, c, subagentClient, sess, nil, nil, nil, true, explicitUser, explicitSub, "", bootstrapReady)
+	runBootstrap(nil, nil, nil, c, subagentClient, sess, nil, nil, nil, nil, true, false, explicitUser, explicitSub, "", bootstrapReady)
 
 	if !c.IsLlamaCPP() {
 		t.Fatalf("expected c to be detected as llama.cpp")
@@ -531,5 +1047,69 @@ func TestOrchestratorPromptSingleVsBatchSections(t *testing.T) {
 	}
 	if strings.Contains(singlePrompt, "`spawn_subagents`") {
 		t.Errorf("single prompt must not mention `spawn_subagents`")
+	}
+}
+
+func registryShellTool(t *testing.T, reg *tool.Registry) *tool.ShellTool {
+	t.Helper()
+	tl := reg.Get("bash")
+	if tl == nil {
+		return nil
+	}
+	shell, ok := tl.(*tool.ShellTool)
+	if !ok {
+		t.Fatalf("registered tool %q is %T, want *tool.ShellTool", tl.Name(), tl)
+	}
+	return shell
+}
+
+func TestSubagentRegistryShellToolRoleSubagent(t *testing.T) {
+	enabledTools := map[string]bool{
+		"read_file":                 true,
+		"bash":                      true,
+		"write_file":                true,
+		"target_edit":               true,
+		"write_implementation_plan": true,
+		"create_todos":              true,
+		"list_todos":                true,
+		"finish_todo":               true,
+	}
+
+	for _, limitPlanner := range []bool{true, false} {
+		mainTools := flagOffMainTools(enabledTools)
+		if limitPlanner {
+			mainTools = plannerLimitedMainTools(enabledTools)
+		}
+
+		subagentRegistry := tool.NewRegistry()
+		executor.RegisterTools(subagentRegistry, mainTools, "Subagent")
+
+		if shell := registryShellTool(t, subagentRegistry); shell != nil {
+			if shell.Role != "Subagent" {
+				t.Errorf("subagent registry shell tool role = %q, want Subagent", shell.Role)
+			}
+			desc := shell.Description()
+			if !strings.Contains(desc, "as Subagent") {
+				t.Errorf("subagent registry shell tool description = %q, want it to contain %q", desc, "as Subagent")
+			}
+			if strings.Contains(desc, "as Orchestrator") {
+				t.Errorf("subagent registry shell tool description = %q, want no %q", desc, "as Orchestrator")
+			}
+		}
+
+		if limitPlanner {
+			continue
+		}
+
+		c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+		sess := session.New(c, "", nil, "", false)
+		executor.RegisterTools(sess.Registry, mainTools, "Orchestrator")
+		shell := registryShellTool(t, sess.Registry)
+		if shell == nil {
+			t.Fatal("orchestrator session registry must register the shell tool when bash is enabled")
+		}
+		if shell.Role != "Orchestrator" {
+			t.Errorf("orchestrator session shell tool role = %q, want Orchestrator", shell.Role)
+		}
 	}
 }

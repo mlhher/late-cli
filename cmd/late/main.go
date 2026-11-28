@@ -91,6 +91,7 @@ func main() {
 	enableBashReq := flag.Bool("enable-bash", true, "Enable the bash tool.")
 	injectCWDReq := flag.Bool("inject-cwd", true, "Replace ${{CWD}} in the system prompt with the working directory.")
 	enableSubagentsReq := flag.Bool("enable-subagents", true, "Allow the agent to spawn subagents.")
+	limitPlannerReq := flag.Bool("limit-orchestrator-as-planner", false, "Limit the orchestrator to a pure planner: planning, todos, and skill tools remain available, spawn_subagent is forced on, and direct file, shell, search, or external/MCP tool access is removed.")
 	gemmaThinkingReq := flag.Bool("gemma-thinking", false, "Prepend the Gemma <|think|> token to the system prompt.")
 	subagentMaxTurns := flag.Int("subagent-max-turns", 500, "Maximum turns per subagent.")
 	// LATE_MAX_STREAM_RETRIES optionally overrides the default retry budget
@@ -232,7 +233,8 @@ func main() {
 	}
 	maxAsyncSubagents := appconfig.ResolveMaxAsyncSubagents(appConfig, *maxAsyncSubagentsReq)
 	// spawn_subagents replaces spawn_subagent when more than one subagent may run at once.
-	batchSpawnEnabled := *enableSubagentsReq && maxAsyncSubagents > 1 &&
+	enableSubagents := *enableSubagentsReq || *limitPlannerReq
+	batchSpawnEnabled := enableSubagents && maxAsyncSubagents > 1 &&
 		appConfig != nil && appConfig.BatchSubagentsEnabled()
 
 	// Plugin command handler — dispatches before TUI startup
@@ -301,6 +303,10 @@ func main() {
 			map[string]string{
 				"${{NOTICE}}": "Bash is disabled. You must not attempt to use execute any bash commands. Doing so will result in an error.",
 			})
+	}
+
+	if *limitPlannerReq {
+		systemPrompt += "\n\n## Planner Mode\nPlanning, todos, and skill tools remain available. You have no direct file, shell, search, or external/MCP tool access: you must not attempt to read, edit, or write files, run commands, or search anything yourself; delegate all implementation work to sub-agents."
 	}
 
 	if runtime.GOOS == "windows" {
@@ -552,7 +558,11 @@ func main() {
 	// Main agent is a planner: explicitly enable planner tools and disable coding tools
 	mainTools := make(map[string]bool)
 	for k, v := range enabledTools {
-		mainTools[k] = v
+		if *limitPlannerReq {
+			mainTools[k] = false
+		} else {
+			mainTools[k] = v
+		}
 	}
 	mainTools["write_implementation_plan"] = true
 	mainTools["create_todos"] = true
@@ -560,6 +570,10 @@ func main() {
 	mainTools["finish_todo"] = true
 	mainTools["write_file"] = false
 	mainTools["target_edit"] = false
+
+	subagentRegistry := tool.NewRegistry()
+	executor.RegisterTools(subagentRegistry, mainTools, "Subagent")
+	executor.RegisterExternalTools(subagentRegistry, enabledExternalTools)
 
 	sess := session.New(c, historyPath, history, systemPrompt, *useToolsReq)
 	if loadedSessionMeta != nil {
@@ -571,7 +585,10 @@ func main() {
 		sess.SetSubagentMetadata(0, &saveSubagentHistories)
 	}
 	executor.RegisterTools(sess.Registry, mainTools, "Orchestrator")
-	executor.RegisterExternalTools(sess.Registry, enabledExternalTools)
+	if !*limitPlannerReq {
+		executor.RegisterExternalTools(sess.Registry, enabledExternalTools)
+	}
+	linkSkillScriptInheritance(sess.Registry, subagentRegistry)
 
 	// Register MCP tools into the session registry.
 	// MCP tool names are now namespaced as "{server}__{tool}" (sanitized —
@@ -592,7 +609,10 @@ func main() {
 		if !mcpToolEnabled(t, enabledTools) {
 			continue
 		}
-		sess.Registry.Register(t)
+		subagentRegistry.Register(t)
+		if !*limitPlannerReq {
+			sess.Registry.Register(t)
+		}
 		pluginToolNames = append(pluginToolNames, t.Name())
 		usedToolNames[t.Name()] = true
 	}
@@ -607,12 +627,20 @@ func main() {
 			if !toolEnabled(enabledTools, t.Name) {
 				continue
 			}
-			sess.Registry.Register(pluginInlineTool{
+			subagentRegistry.Register(pluginInlineTool{
 				name:        t.Name,
 				description: t.Description,
 				parameters:  t.Parameters,
 				runner:      t.Runner,
 			})
+			if !*limitPlannerReq {
+				sess.Registry.Register(pluginInlineTool{
+					name:        t.Name,
+					description: t.Description,
+					parameters:  t.Parameters,
+					runner:      t.Runner,
+				})
+			}
 			pluginToolNames = append(pluginToolNames, t.Name)
 		}
 	}
@@ -676,6 +704,10 @@ func main() {
 	rootAgent := orchestrator.NewBaseOrchestrator(common.MainAgentID, sess, nil, 0)
 
 	model := tui.NewModel(rootAgent, renderer, appConfig)
+	model.PluginToolRegistries = []*common.ToolRegistry{subagentRegistry}
+	if !*limitPlannerReq {
+		model.PluginToolRegistries = append(model.PluginToolRegistries, sess.Registry)
+	}
 	model.SetActiveThemeStyles(themeBytes)
 	if themeID != "" {
 		model.SelectedTheme = themeID
@@ -892,14 +924,14 @@ func main() {
 
 		// Wait only in this background goroutine: the TUI remains usable while
 		// connections and discovery finish, but --prompt needs their results.
-		runBootstrap(p, mcpClient, config, c, subagentClient, sess, enabledTools, pluginManager, toolSync, *suppressThinkingWordsReq, explicitUserLogitBias, explicitSubagentLogitBias, configLoadWarning, bootstrapReady)
+		runBootstrap(p, mcpClient, config, c, subagentClient, sess, subagentRegistry, enabledTools, pluginManager, toolSync, *suppressThinkingWordsReq, *limitPlannerReq, explicitUserLogitBias, explicitSubagentLogitBias, configLoadWarning, bootstrapReady)
 
 		if *promptReq != "" {
 			p.Send(tui.StartPromptMsg(*promptReq))
 		}
 	}()
 
-	if *enableSubagentsReq {
+	if enableSubagents {
 		runner := func(ctx context.Context, goal string, ctxFiles []string, agentType string) (string, error) {
 			var currentSubagentClient *client.Client
 			if appConfig != nil {
@@ -923,7 +955,7 @@ func main() {
 				currentSubagentClient = subagentClient
 			}
 
-			child, err := agent.NewSubagentOrchestrator(currentSubagentClient, goal, ctxFiles, agentType, enabledTools, *injectCWDReq, *gemmaThinkingReq, *subagentMaxTurns, effectiveSessionID, saveSubagentHistories, rootAgent, p)
+			child, err := agent.NewSubagentOrchestrator(currentSubagentClient, goal, ctxFiles, agentType, enabledTools, *injectCWDReq, *gemmaThinkingReq, *subagentMaxTurns, effectiveSessionID, saveSubagentHistories, rootAgent, p, subagentRegistry)
 			if err != nil {
 				return "", err
 			}
@@ -1164,6 +1196,17 @@ func toolEnabled(enabledTools map[string]bool, name string) bool {
 		}
 	}
 	return true
+}
+
+func linkSkillScriptInheritance(orchestratorRegistry, subagentRegistry *tool.Registry) {
+	for _, reg := range []*tool.Registry{orchestratorRegistry, subagentRegistry} {
+		activate, ok := reg.Get("activate_skill").(tool.ActivateSkillTool)
+		if !ok {
+			continue
+		}
+		activate.SubagentReg = subagentRegistry
+		reg.Register(activate)
+	}
 }
 
 type sessionCommandResult struct {
@@ -1504,7 +1547,7 @@ func ForwardOrchestratorEvents(p *tea.Program, o common.Orchestrator) {
 // runBootstrap runs startup work (MCP connections and LLM backend discovery)
 // concurrently in the background so the TUI renders immediately. It streams live
 // animated status updates into the UI and completes when all tasks finish.
-func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, c *client.Client, subagentClient *client.Client, sess *session.Session, enabledTools map[string]bool, pluginManager *plugin.PluginManager, toolSync *pluginToolSync, suppressThinkingWords bool, explicitUserLogitBias, explicitSubagentLogitBias map[string]int, configLoadWarning string, bootstrapReady chan struct{}) {
+func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, c *client.Client, subagentClient *client.Client, sess *session.Session, subagentRegistry *tool.Registry, enabledTools map[string]bool, pluginManager *plugin.PluginManager, toolSync *pluginToolSync, suppressThinkingWords bool, limitPlanner bool, explicitUserLogitBias, explicitSubagentLogitBias map[string]int, configLoadWarning string, bootstrapReady chan struct{}) {
 	var (
 		wg             sync.WaitGroup
 		mu             sync.Mutex
@@ -1552,10 +1595,14 @@ func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, 
 					return
 				}
 				for _, a := range r.Adapters {
-					if !mcpToolEnabled(a, enabledTools) {
-						continue
+					if mcpToolEnabled(a, enabledTools) {
+						if subagentRegistry != nil {
+							subagentRegistry.Register(a)
+						}
+						if !limitPlanner {
+							sess.Registry.Register(a)
+						}
 					}
-					sess.Registry.Register(a)
 				}
 				if toolSync != nil {
 					toolSync.refresh(p, mcpClient, pluginManager, enabledTools)

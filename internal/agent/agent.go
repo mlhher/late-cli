@@ -28,6 +28,7 @@ func NewSubagentOrchestrator(
 	saveSubagentHistory bool,
 	parent common.Orchestrator,
 	messenger tui.Messenger,
+	subagentRegistry *common.ToolRegistry,
 ) (common.Orchestrator, error) {
 	// 1. Determine System Prompt
 	configs := assets.GetSubagents()
@@ -91,9 +92,9 @@ func NewSubagentOrchestrator(
 	}
 	sess := session.NewSubagentSession(c, subagentHistoryPath, []client.ChatMessage{}, systemPrompt)
 
-	// Inherit all tools from parent (including MCP tools)
-	if parent != nil && parent.Registry() != nil {
-		for _, t := range parent.Registry().All() {
+	// Inherit all tools from the subagent registry (including MCP tools)
+	if subagentRegistry != nil {
+		for _, t := range subagentRegistry.All() {
 			// Skip subagent spawning and planning tools to prevent recursion/confusion
 			name := t.Name()
 			if name == "spawn_subagent" || name == "spawn_subagents" || name == "batch_spawn_subagents" || name == "write_implementation_plan" ||
