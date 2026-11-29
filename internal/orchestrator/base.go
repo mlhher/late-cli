@@ -128,11 +128,14 @@ func (o *BaseOrchestrator) reportf(format string, args ...any) {
 
 // SetBootstrapGate installs the channel run() waits on before its first
 // request, so no orchestrator request goes out before bootstrap (MCP tool
-// registration) finishes. The channel is closed exactly once; after close
-// the wait is a no-op. A stop requested during the wait aborts the run
-// before any request goes out, and a gate that does not close within
-// bootstrapGateTimeout lets the run proceed (degraded) with a diagnostic.
-// Must be called before the first Submit.
+// registration) finishes. The gate is one-shot: the first wait consumes
+// it — run() clears the field after the wait resolves, whatever the
+// outcome — so at most one request is bounded by bootstrapGateTimeout and
+// later runs pass through immediately. The channel is closed exactly
+// once; after close the wait is a no-op. A stop requested during the wait
+// aborts the run before any request goes out, and a gate that does not
+// close within bootstrapGateTimeout lets the run proceed (degraded) with a
+// diagnostic. Must be called before the first Submit.
 func (o *BaseOrchestrator) SetBootstrapGate(ready <-chan struct{}) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -426,9 +429,10 @@ func (o *BaseOrchestrator) run() {
 	// The gate wait lives in this worker goroutine, never on the Submit
 	// caller's thread: an interactive submit during bootstrap must not
 	// block the TUI. run() waits on the gate before its first request, so
-	// no request goes out before bootstrap finishes; after the gate
-	// closes, the receive is a no-op, so later runs (and the --prompt
-	// path, whose gate is already closed) pass through immediately.
+	// no request goes out before bootstrap finishes. The gate is
+	// one-shot: this first wait consumes it (the field is cleared below,
+	// for every outcome), so later runs — and the --prompt path, whose
+	// gate is already closed — pass through immediately.
 	o.mu.RLock()
 	gate := o.bootstrapGate
 	gateTimeout := o.bootstrapGateTimeout
@@ -443,6 +447,11 @@ func (o *BaseOrchestrator) run() {
 		case <-time.After(gateTimeout):
 			timedOut = true
 		}
+		// One-shot gate: whichever outcome won, the wait is consumed now —
+		// later runs must pass through instead of re-paying the timeout.
+		o.mu.Lock()
+		o.bootstrapGate = nil
+		o.mu.Unlock()
 		if !stopSignaled && o.IsStopRequested() {
 			// A stop landed in the same instant the gate closed (or the
 			// timeout fired): consume the token here and abort.

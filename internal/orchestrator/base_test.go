@@ -711,3 +711,87 @@ func TestSubmitGatedProceedsOnTimeoutWithoutWedging(t *testing.T) {
 		t.Fatalf("expected exactly 1 LLM request after the gate timeout, got %d", got)
 	}
 }
+
+// TestSubmitGatedTimeoutClearsGateForSubsequentRuns pins the one-shot
+// contract: a gate that times out on the first wait is consumed (the
+// field is cleared), so a later submit passes through immediately instead
+// of paying the full timeout again.
+func TestSubmitGatedTimeoutClearsGateForSubsequentRuns(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalSessionDir := session.SessionDir
+	session.SessionDir = func() (string, error) { return tmpDir, nil }
+	t.Cleanup(func() { session.SessionDir = originalSessionDir })
+
+	// Only the LLM request itself is counted: a turn also issues auxiliary
+	// /props and /v1/models GETs that are not the request the gate holds.
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			requests.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	historyPath := filepath.Join(tmpDir, "session.json")
+	c := client.NewClient(client.Config{BaseURL: ts.URL})
+	sess := session.New(c, historyPath, nil, "", false)
+	o := NewBaseOrchestrator("gate-one-shot", sess, nil, 1)
+	o.bootstrapGateTimeout = 100 * time.Millisecond
+
+	ready := make(chan struct{}) // never closed
+	o.SetBootstrapGate(ready)
+
+	if err := o.Submit("first", nil); err != nil {
+		t.Fatalf("first Submit failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		o.mu.RLock()
+		running := o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running := o.isRunning
+	gateCleared := o.bootstrapGate == nil
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("first run still running after the gate timeout")
+	}
+	if !gateCleared {
+		t.Fatal("timed-out gate was not consumed: bootstrapGate is still set")
+	}
+
+	// Simulate the 30s default scale: with the gate still installed the
+	// second run would block 10s on the open gate; the one-shot clear must
+	// let it through immediately.
+	o.bootstrapGateTimeout = 10 * time.Second
+	if err := o.Submit("second", nil); err != nil {
+		t.Fatalf("second Submit failed: %v", err)
+	}
+	deadline = time.Now().Add(1 * time.Second)
+	for {
+		o.mu.RLock()
+		running = o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running = o.isRunning
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("second run wedged on a gate that was already consumed")
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 LLM requests, got %d", got)
+	}
+}
