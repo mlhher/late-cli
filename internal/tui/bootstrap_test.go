@@ -68,3 +68,30 @@ func TestBootstrapNextToastSequence(t *testing.T) {
 	}
 }
 
+// TestBootstrapStatusGateWaitingPair pins the exact message pair the
+// gate-wait notifier sends: the "Waiting..." line shows with the ✦
+// indicator, and the follow-up empty message clears both the status line
+// and the toast.
+func TestBootstrapStatusGateWaitingPair(t *testing.T) {
+	m := NewModel(&mockOrchestrator{}, nil, nil)
+	m.SetSize(120, 30)
+	// The waiting text is long: keep the CWD out of the bar so the full
+	// text renders instead of being truncated with an ellipsis.
+	m.ShowCWD = false
+
+	updated, _ := m.Update(BootstrapStatusMsg{Text: "Waiting for MCP servers and backend discovery to finish...", Active: true})
+	m = updated.(Model)
+	status := ansi.Strip(m.statusBarView())
+	if !strings.Contains(status, "Waiting for MCP servers and backend discovery to finish...") || !strings.Contains(status, "✦") {
+		t.Fatalf("missing gate-wait status line: %q", status)
+	}
+
+	updated, _ = m.Update(BootstrapStatusMsg{Text: ""})
+	m = updated.(Model)
+	if m.BootstrapStatus != "" {
+		t.Fatalf("gate-wait clear left the status line set: %q", m.BootstrapStatus)
+	}
+	if m.ToastMessage != "" {
+		t.Fatalf("gate-wait clear must not set a toast, got %q", m.ToastMessage)
+	}
+}

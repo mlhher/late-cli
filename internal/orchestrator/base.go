@@ -60,6 +60,14 @@ type BaseOrchestrator struct {
 	// diagnostic) instead of wedging the first request or the TUI.
 	bootstrapGateTimeout time.Duration
 
+	// bootstrapGateWaitNotify, when installed, is called by run() around
+	// the gate wait — true when the wait starts, false when it ends
+	// (gate closed, stop requested, or timeout — all three outcomes) — so
+	// the caller can show and then clear a "waiting for bootstrap"
+	// indication. nil (the default) = no notification; subagent
+	// orchestrators never get one installed.
+	bootstrapGateWaitNotify func(isWaiting bool)
+
 	// diagnosticsFn receives mid-session diagnostic lines when installed —
 	// main wires it to the live TUI so they surface as a warning toast
 	// instead of a raw fmt.Fprintf(os.Stderr, ...) that would paint text
@@ -140,6 +148,21 @@ func (o *BaseOrchestrator) SetBootstrapGate(ready <-chan struct{}) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.bootstrapGate = ready
+}
+
+// SetBootstrapGateWaitNotifier installs the callback run() invokes around
+// its gate wait, so a caller (the TUI status line in cmd/late/main.go)
+// can show and clear a "waiting for bootstrap" indication. isWaiting=true
+// marks the moment run() has started waiting on the gate; isWaiting=false
+// marks that the wait has ended — gate closed, stop requested, or
+// timeout — and the caller should clear any waiting indication it showed.
+// Must be called before the first Submit (same contract as
+// SetBootstrapGate); the zero value (no notifier) is a no-op, so
+// subagent orchestrators never get one.
+func (o *BaseOrchestrator) SetBootstrapGateWaitNotifier(notify func(isWaiting bool)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.bootstrapGateWaitNotify = notify
 }
 
 func (o *BaseOrchestrator) SetContext(ctx context.Context) {
@@ -436,8 +459,13 @@ func (o *BaseOrchestrator) run() {
 	o.mu.RLock()
 	gate := o.bootstrapGate
 	gateTimeout := o.bootstrapGateTimeout
+	notify := o.bootstrapGateWaitNotify
 	o.mu.RUnlock()
 	if gate != nil {
+		// A message is now waiting on the gate: let the caller show it.
+		if notify != nil {
+			notify(true)
+		}
 		stopSignaled := false
 		timedOut := false
 		select {
@@ -452,6 +480,12 @@ func (o *BaseOrchestrator) run() {
 		o.mu.Lock()
 		o.bootstrapGate = nil
 		o.mu.Unlock()
+		// The wait has ended (gate closed, stop, or timeout): clear any
+		// waiting indication the caller showed, before the stop/timeout
+		// branches so the clear lands ahead of the timeout diagnostic.
+		if notify != nil {
+			notify(false)
+		}
 		if !stopSignaled && o.IsStopRequested() {
 			// A stop landed in the same instant the gate closed (or the
 			// timeout fired): consume the token here and abort.

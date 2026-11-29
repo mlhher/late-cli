@@ -829,6 +829,21 @@ func main() {
 	bootstrapReady := make(chan struct{})
 	rootAgent.SetBootstrapGate(bootstrapReady)
 
+	// Show and clear the "waiting for bootstrap" status line while the
+	// first request sits on the gate. The orchestrator's own reportf
+	// diagnostics surface as toasts, which the bootstrap status line
+	// hides, so the waiting indication must be a status message. false
+	// fires on gate close, stop, and timeout alike, and the final
+	// bootstrap status (Active:false) is sent after
+	// close(bootstrapReady), so the line always clears.
+	rootAgent.SetBootstrapGateWaitNotifier(func(isWaiting bool) {
+		if isWaiting {
+			p.Send(tui.BootstrapStatusMsg{Text: bootstrapGateWaitStatusText, Active: true})
+		} else {
+			p.Send(tui.BootstrapStatusMsg{Text: ""}) // Active:false → clears status line
+		}
+	})
+
 	// Wire TUI integration
 	go func() {
 		// Set messenger first
@@ -956,6 +971,11 @@ func deriveEffectiveSessionID(historyPath string) string {
 	}
 	return id
 }
+
+// bootstrapGateWaitStatusText is the status-line text the root
+// orchestrator's gate-wait notifier shows while the first request waits on
+// the bootstrap gate; the orchestrator clears it when the wait ends.
+const bootstrapGateWaitStatusText = "Waiting for MCP servers and backend discovery to finish..."
 
 // initialBootstrapStatus decides what the TUI status bar shows before the
 // async backend-discovery messages arrive. A failed app-config load returns
