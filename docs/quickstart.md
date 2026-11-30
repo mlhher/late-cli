@@ -149,6 +149,7 @@ The essentials:
 | `Tab`               | Switch between the orchestrator and active subagents |
 | `Ctrl+O`            | Attach a file                                        |
 | `Ctrl+R` / click    | Expand or collapse tool output (all / one call)      |
+| click a message     | Open its actions: copy, copy code block, rewind      |
 | `Esc` / `Ctrl+G`    | Stop the currently running agent                     |
 | `/model`            | Change orchestrator or worker models                 |
 | `/rewind`           | Rewind to an earlier point in the conversation       |
@@ -161,6 +162,8 @@ Type `/` at any time to open the command picker (`Tab` fills in the highlighted 
 When Late creates subagents, each appears in its own tab while it works and disappears after completing its task.
 
 Every finished tool call shows its outcome on the same row: `✓ +3 -1` for an edit, `✗ exit 1 · FAIL` for a failing command, `⊘ denied` for a call you refused. Click a row (or press `Ctrl+R` for all of them) to see the detail behind it: the diff of an edit, the output of a command, or a subagent's full report. Subagent tabs close when the subagent finishes, but its report stays reachable this way in the orchestrator's transcript.
+
+Click any message to open its actions over a dimmed screen. **Copy** puts the full message on the clipboard as Markdown. **Copy code block** appears when you clicked inside a code block and copies just that block. **Rewind to here** (on your own prompts) removes that prompt and everything after it, and puts the prompt back in the input so you can edit and resend it, just like `/rewind`. Hover or use `↑`/`↓` to choose, click or `Enter` to run, `Esc` or a click outside to close.
 
 ---
 

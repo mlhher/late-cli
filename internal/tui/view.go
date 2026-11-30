@@ -107,10 +107,19 @@ func (m Model) buildScreen() tea.View {
 		content += "\n" + infoStr
 	}
 
+	menuOpen := m.MessageMenu != nil && m.transcriptInteractive()
+	if menuOpen {
+		content = m.renderMessageMenu(content)
+	}
+
 	v := tea.NewView(sanitizeVTE(content, m.Width))
 	v.AltScreen = true
 	v.BackgroundColor = appBgColor
 	v.MouseMode = tea.MouseModeCellMotion
+	if menuOpen {
+		// Report plain motion only while the overlay is up, for hover.
+		v.MouseMode = tea.MouseModeAllMotion
+	}
 	return v
 }
 
@@ -949,6 +958,7 @@ func (m *Model) updateViewport() {
   **ctrl+x**          Clear attached files
   **ctrl+r**          Expand / collapse all tool output
   **click**           Click a tool call to expand or collapse it
+  **click**           Click a message for Copy / Copy code block / Rewind
   **ctrl+g** / **esc** Interrupt / stop active agent
 
 ### Slash Commands

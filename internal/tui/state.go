@@ -223,10 +223,8 @@ type Model struct {
 	// prefixed with its [HH:MM:SS] render of the recorded receive time.
 	ShowTimestamps bool
 
-	// Double-click copy & Toast tracking
-	LastClickX      int
-	LastClickY      int
-	LastClickTime   int64
+	// Message popup (click a transcript message) & Toast tracking
+	MessageMenu     *messageMenu
 	ToastMessage    string
 	ToastExpireTime int64
 	ToastWarning    bool
