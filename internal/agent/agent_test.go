@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"late/internal/common"
 	"late/internal/orchestrator"
 	"late/internal/session"
+	"late/internal/subagent"
 	"late/internal/tool"
 )
 
@@ -658,4 +660,142 @@ func TestSubagentRegistryDoesNotInheritSpawnTools(t *testing.T) {
 			t.Fatalf("expected subagent registry NOT to contain %s", forbidden)
 		}
 	}
+}
+
+type stubOriginTool struct {
+	name   string
+	origin string
+}
+
+func (s stubOriginTool) Name() string                                             { return s.name }
+func (s stubOriginTool) Description() string                                      { return s.name }
+func (s stubOriginTool) Parameters() json.RawMessage                              { return json.RawMessage(`{"type":"object"}`) }
+func (s stubOriginTool) Execute(context.Context, json.RawMessage) (string, error) { return "ok", nil }
+func (s stubOriginTool) RequiresConfirmation(json.RawMessage) bool                { return false }
+func (s stubOriginTool) CallString(json.RawMessage) string                        { return s.name }
+func (s stubOriginTool) ToolSource() string                                       { return s.origin }
+
+func TestNewSubagentOrchestratorWithRegistry_StrictToolScoping(t *testing.T) {
+	tmp := t.TempDir()
+	setSessionDirForTest(t, tmp)
+
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:9931"})
+	mockSession := session.New(c, filepath.Join(tmp, "mock-session.json"), []client.ChatMessage{}, "mock system prompt", true)
+
+	// Register parent tools including bash (which reviewer must NOT inherit!), MCP, plugin, external.
+	mockSession.Registry.Register(&tool.ShellTool{Role: "Orchestrator"})
+	mockSession.Registry.Register(tool.NewReadFileTool())
+	mockSession.Registry.Register(tool.WriteImplementationPlanTool{})
+	mockSession.Registry.Register(stubOriginTool{name: "foo__query", origin: "mcp"})
+	mockSession.Registry.Register(stubOriginTool{name: "bar__ping", origin: "mcp"})
+	mockSession.Registry.Register(stubOriginTool{name: "demo__greet", origin: "plugin"})
+	mockSession.Registry.Register(stubOriginTool{name: "gofmt", origin: "external"})
+
+	parent := orchestrator.NewBaseOrchestrator(common.MainAgentID, mockSession, nil, 100)
+
+	builtIns, err := subagent.BuiltInSpecs()
+	if err != nil {
+		t.Fatalf("BuiltInSpecs() error = %v", err)
+	}
+	specs := append(builtIns,
+		subagent.Spec{
+			Name:           "reviewer",
+			Description:    "Reviews code",
+			Tools:          []string{"read_file", "mcp:foo__*"},
+			ToolsSpecified: true,
+			SystemPrompt:   "Review carefully in ${{CWD}}.",
+			Source:         subagent.SourceProject,
+		},
+		subagent.Spec{
+			Name:           "pure-thinker",
+			Description:    "No tools",
+			Tools:          []string{},
+			ToolsSpecified: true,
+			SystemPrompt:   "Reason only.",
+			Source:         subagent.SourceUser,
+		},
+		subagent.Spec{
+			Name:            "wildcard-no-bash",
+			Description:     "All except bash",
+			Tools:           []string{"*"},
+			ToolsSpecified:  true,
+			DisallowedTools: []string{"bash"},
+			SystemPrompt:    "No shell.",
+			Source:          subagent.SourceUser,
+		},
+	)
+	reg := subagent.NewRegistry(specs, nil)
+
+	enabledTools := map[string]bool{
+		"read_file":      true,
+		"write_file":     true,
+		"target_edit":    true,
+		"bash":           true,
+		"search_content": true,
+		"find_files":     true,
+	}
+
+	t.Run("custom reviewer gets exact prompt and strictly scoped tools", func(t *testing.T) {
+		child, err := NewSubagentOrchestratorWithRegistry(c, "audit diff", nil, "reviewer", enabledTools, true, false, 50, "", false, parent, nil, reg)
+		if err != nil {
+			t.Fatalf("NewSubagentOrchestratorWithRegistry() error = %v", err)
+		}
+		if !strings.HasPrefix(child.ID(), "reviewer-subagent-") {
+			t.Errorf("unexpected child ID %q", child.ID())
+		}
+		if strings.Contains(child.SystemPrompt(), "${{CWD}}") {
+			t.Errorf("expected CWD placeholder to be replaced in %q", child.SystemPrompt())
+		}
+
+		childReg := child.Registry()
+		if childReg.Get("read_file") == nil {
+			t.Errorf("expected read_file")
+		}
+		if childReg.Get("foo__query") == nil {
+			t.Errorf("expected mcp foo__query")
+		}
+		for _, denied := range []string{"bash", "write_file", "bar__ping", "demo__greet", "gofmt", "write_implementation_plan"} {
+			if childReg.Get(denied) != nil {
+				t.Errorf("reviewer must NOT have tool %q", denied)
+			}
+		}
+	})
+
+	t.Run("explicit empty tools yields zero tools", func(t *testing.T) {
+		child, err := NewSubagentOrchestratorWithRegistry(c, "think", nil, "pure-thinker", enabledTools, false, false, 10, "", false, parent, nil, reg)
+		if err != nil {
+			t.Fatalf("NewSubagentOrchestratorWithRegistry() error = %v", err)
+		}
+		if all := child.Registry().All(); len(all) != 0 {
+			t.Errorf("expected 0 tools for pure-thinker, got %d", len(all))
+		}
+	})
+
+	t.Run("disallowed_tools strips bash from wildcard", func(t *testing.T) {
+		child, err := NewSubagentOrchestratorWithRegistry(c, "edit", nil, "wildcard-no-bash", enabledTools, false, false, 10, "", false, parent, nil, reg)
+		if err != nil {
+			t.Fatalf("NewSubagentOrchestratorWithRegistry() error = %v", err)
+		}
+		if child.Registry().Get("bash") != nil {
+			t.Errorf("expected bash to be stripped by disallowed_tools")
+		}
+		if child.Registry().Get("write_file") == nil || child.Registry().Get("foo__query") == nil || child.Registry().Get("gofmt") == nil {
+			t.Errorf("expected non-disallowed tools to be available")
+		}
+	})
+
+	t.Run("built-in coder inherits mcp, plugin, and external tools", func(t *testing.T) {
+		child, err := NewSubagentOrchestratorWithRegistry(c, "code", nil, "coder", enabledTools, false, false, 10, "", false, parent, nil, reg)
+		if err != nil {
+			t.Fatalf("NewSubagentOrchestratorWithRegistry() error = %v", err)
+		}
+		for _, want := range []string{"read_file", "write_file", "target_edit", "bash", "foo__query", "bar__ping", "demo__greet", "gofmt"} {
+			if child.Registry().Get(want) == nil {
+				t.Errorf("coder missing expected tool %q", want)
+			}
+		}
+		if child.Registry().Get("write_implementation_plan") != nil {
+			t.Errorf("coder must not inherit write_implementation_plan")
+		}
+	})
 }

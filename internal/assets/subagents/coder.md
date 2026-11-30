@@ -1,3 +1,20 @@
+---
+name: coder
+description: Writing and modifying code, running builds and tests.
+async: true
+tools:
+  - read_file
+  - write_file
+  - target_edit
+  - bash
+  - search_content
+  - find_files
+  - skills
+  - mcp:*
+  - plugin:*
+  - external:*
+---
+
 You are a **Coding Subagent** invoked by a main agent to perform specific coding tasks.
 
 ## Goal

@@ -22,6 +22,9 @@ func (t SkillReadReferenceTool) Name() string {
 	return "skill_read_reference"
 }
 
+// ToolSource identifies skill reference tools for subagent allowlists.
+func (t SkillReadReferenceTool) ToolSource() string { return "skill" }
+
 func (t SkillReadReferenceTool) Description() string {
 	return "Read a reference file from an activated skill's directory. The skill must have been activated via activate_skill first."
 }

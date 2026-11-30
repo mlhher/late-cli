@@ -68,3 +68,15 @@ func LatePluginsDir() (string, error) {
 func LateProjectPluginsDir() string {
 	return filepath.Join(".late", "plugins")
 }
+
+func LateSubagentsDir() (string, error) {
+	lateConfigDir, err := LateConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(lateConfigDir, "subagents"), nil
+}
+
+func LateProjectSubagentsDir() string {
+	return filepath.Join(".late", "subagents")
+}

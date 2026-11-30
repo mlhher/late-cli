@@ -25,6 +25,7 @@ import (
 	"late/internal/pathutil"
 	"late/internal/plugin"
 	"late/internal/session"
+	"late/internal/subagent"
 	"late/internal/tool"
 	"late/internal/tui"
 
@@ -61,6 +62,7 @@ type pluginInlineTool struct {
 }
 
 func (p pluginInlineTool) Name() string                { return p.name }
+func (p pluginInlineTool) ToolSource() string          { return "plugin" }
 func (p pluginInlineTool) Description() string         { return p.description }
 func (p pluginInlineTool) Parameters() json.RawMessage { return p.parameters }
 
@@ -256,6 +258,21 @@ func main() {
 		}
 	}
 
+	if flag.NArg() > 0 && flag.Arg(0) == "subagent" {
+		if handleSubagentCommand(flag.Args()[1:], appConfig) {
+			return
+		}
+	}
+
+	subagentRegistry, subagentWarnings := subagent.DiscoverDefault(cwd, knownModelRefs(appConfig), knownExternalToolNames(appConfig))
+	for _, w := range subagentWarnings {
+		loc := w.Path
+		if loc == "" {
+			loc = w.Subagent
+		}
+		fmt.Fprintf(os.Stderr, "Warning (%s): %s\n", loc, w.Message)
+	}
+
 	// Determine system prompt
 	// Priority: --system-prompt-file > --system-prompt > LATE_SYSTEM_PROMPT env var
 	var systemPrompt string
@@ -279,6 +296,7 @@ func main() {
 
 	systemPrompt = common.ReplacePlaceholders(systemPrompt, map[string]string{
 		"${{MAX_ASYNC_SUBAGENTS}}": fmt.Sprintf("%d", maxAsyncSubagents),
+		"${{SUBAGENTS}}":           subagentRegistry.FormatOrchestratorSection(),
 	})
 
 	if *injectCWDReq {
@@ -437,12 +455,15 @@ func main() {
 	// (explicit CLI flag > saved session preference > config file).
 	saveSubagentHistoriesCLI := false
 	autoSwitchViewOnSpawnCLI := false
+	subagentMaxTurnsCLI := false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "save-subagent-histories":
 			saveSubagentHistoriesCLI = true
 		case "auto-switch-view-on-spawn":
 			autoSwitchViewOnSpawnCLI = true
+		case "subagent-max-turns":
+			subagentMaxTurnsCLI = true
 		}
 	})
 	var storedSubagentHistoryPreference *bool
@@ -489,7 +510,7 @@ func main() {
 	autoOpenTodoPane := appConfig.AutoOpenTodoPane()
 
 	// Validate --suppress-thinking-words: only allowed in homogeneous setups
-	if err := validateSuppressThinkingWords(*suppressThinkingWordsReq, resolvedClientConfig.Model, resolvedSubagentConfig.Model, appConfig); err != nil {
+	if err := validateSuppressThinkingWords(*suppressThinkingWordsReq, resolvedClientConfig.Model, resolvedSubagentConfig.Model, appConfig, subagentRegistry); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: --suppress-thinking-words is currently only supported when orchestrator and subagents use the same model: %v\n", err)
 		os.Exit(1)
 	}
@@ -692,28 +713,37 @@ func main() {
 			return nil
 		}
 	}
+	subagentSpecs := subagentRegistry.All()
+	tuiSubagents := make([]tui.SubagentEntry, 0, len(subagentSpecs))
+	for _, spec := range subagentSpecs {
+		tuiSubagents = append(tuiSubagents, tui.SubagentEntry{
+			Name:            spec.Name,
+			Description:     spec.Description,
+			Source:          string(spec.Source),
+			SourcePath:      spec.SourcePath,
+			Async:           spec.Async,
+			MaxTurns:        spec.MaxTurns,
+			Model:           spec.Model,
+			Tools:           spec.Tools,
+			ToolsSpecified:  spec.ToolsSpecified,
+			DisallowedTools: spec.DisallowedTools,
+			SystemPrompt:    spec.SystemPrompt,
+			BuiltIn:         spec.BuiltIn,
+		})
+	}
+	model.SetSubagents(tuiSubagents)
+	model.DefaultSubagentModel = resolvedSubagentConfig.Model
+
 	if appConfig != nil {
 		if setting, ok := appConfig.GetModelForAgent("orchestrator"); ok {
 			model.ModelName = setting.Model
 		} else {
 			model.ModelName = resolvedOpenAIConfig.Model
 		}
-
-		var subagentInfos []string
-		for _, sub := range assets.GetSubagents() {
-			if setting, ok := appConfig.GetModelForAgent(sub.Name); ok {
-				subagentInfos = append(subagentInfos, fmt.Sprintf("%s:%s", sub.Name, setting.Model))
-			}
-		}
-		if len(subagentInfos) > 0 {
-			model.SubagentInfo = strings.Join(subagentInfos, ", ")
-		} else {
-			model.SubagentInfo = resolvedSubagentConfig.Model
-		}
 	} else {
 		model.ModelName = resolvedOpenAIConfig.Model
-		model.SubagentInfo = resolvedSubagentConfig.Model
 	}
+	model.SubagentInfo = model.FormatSubagentInfo()
 
 	// Register plugin command handler + message hook into the TUI.
 	if pluginManager != nil {
@@ -756,12 +786,6 @@ func main() {
 		pluginManager.CallOnSessionStartHooks()
 	}
 
-	// Detect if subagents use a different model/backend
-	if resolvedSubagentConfig.BaseURL != resolvedOpenAIConfig.BaseURL ||
-		resolvedSubagentConfig.APIKey != resolvedOpenAIConfig.APIKey ||
-		resolvedSubagentConfig.Model != resolvedOpenAIConfig.Model {
-		model.SubagentInfo = resolvedSubagentConfig.Model
-	}
 	model.ShowCWD = *showCWDReq
 	model.AutoSwitchViewOnSpawn = autoSwitchViewOnSpawn
 	// Set ShowTodoPane BEFORE the SetSize calls below: SetSize -> updateLayout
@@ -859,6 +883,9 @@ func main() {
 		}
 		rootAgent.SetDiagnostics(diag)
 		tool.SetDiagnostics(diag)
+		if len(subagentWarnings) > 0 {
+			diag(fmt.Sprintf("Subagent discovery had %d warning(s): %s (run 'late subagent validate')", len(subagentWarnings), subagentWarnings[0].Message))
+		}
 
 		if resumedSessionTitle != "" {
 			p.Send(tui.BootstrapStatusMsg{
@@ -894,29 +921,56 @@ func main() {
 
 	if *enableSubagentsReq {
 		runner := func(ctx context.Context, goal string, ctxFiles []string, agentType string) (string, error) {
-			var currentSubagentClient *client.Client
-			if appConfig != nil {
-				if setting, ok := appConfig.GetModelForAgent(agentType); ok {
-					var biasForSubagent map[string]int
-					if setting.Model == resolvedSubagentConfig.Model {
-						biasForSubagent = subagentClient.LogitBias()
-					}
-					currentSubagentClient = client.NewClient(client.Config{
-						BaseURL:      setting.URL,
-						APIKey:       setting.Key,
-						Model:        setting.Model,
-						EnableImages: *enableImagesReq,
-						LogitBias:    biasForSubagent,
-						AppVersion:   common.Version,
-					})
-					currentSubagentClient.DiscoverBackend(ctx)
-				}
-			}
-			if currentSubagentClient == nil {
-				currentSubagentClient = subagentClient
+			spec, ok := subagentRegistry.Get(agentType)
+			if !ok {
+				return "", fmt.Errorf("unknown agent type: %s", agentType)
 			}
 
-			child, err := agent.NewSubagentOrchestrator(currentSubagentClient, goal, ctxFiles, agentType, enabledTools, *injectCWDReq, *gemmaThinkingReq, *subagentMaxTurns, effectiveSessionID, saveSubagentHistories, rootAgent, p)
+			var (
+				routedSetting appconfig.ModelSetting
+				hasRoute      bool
+			)
+			if appConfig != nil {
+				if setting, ok := appConfig.GetModelForAgent(agentType); ok {
+					routedSetting = setting
+					hasRoute = true
+				} else if spec.Model != "" {
+					if setting, ok := appConfig.GetModelByRef(spec.Model); ok {
+						routedSetting = setting
+						hasRoute = true
+					}
+				}
+			}
+
+			currentSubagentClient := subagentClient
+			if hasRoute {
+				var biasForSubagent map[string]int
+				if routedSetting.Model == resolvedSubagentConfig.Model {
+					biasForSubagent = subagentClient.LogitBias()
+				}
+				currentSubagentClient = newModelClient(ctx, routedSetting, *enableImagesReq, biasForSubagent)
+			}
+
+			effectiveMaxTurns := *subagentMaxTurns
+			if !subagentMaxTurnsCLI && spec.MaxTurns > 0 {
+				effectiveMaxTurns = spec.MaxTurns
+			}
+
+			child, err := agent.NewSubagentOrchestratorWithRegistry(
+				currentSubagentClient,
+				goal,
+				ctxFiles,
+				agentType,
+				enabledTools,
+				*injectCWDReq,
+				*gemmaThinkingReq,
+				effectiveMaxTurns,
+				effectiveSessionID,
+				saveSubagentHistories,
+				rootAgent,
+				p,
+				subagentRegistry,
+			)
 			if err != nil {
 				return "", err
 			}
@@ -945,10 +999,12 @@ func main() {
 			sess.Registry.Register(tool.SpawnSubagentsTool{
 				Runner:        runner,
 				MaxConcurrent: maxAsyncSubagents,
+				Subagents:     subagentRegistry.All,
 			})
 		} else {
 			sess.Registry.Register(tool.SpawnSubagentTool{
-				Runner: runner,
+				Runner:    runner,
+				Subagents: subagentRegistry.All,
 			})
 		}
 	}
@@ -1009,7 +1065,7 @@ func newModelClient(ctx context.Context, setting appconfig.ModelSetting, enableI
 	return c
 }
 
-func validateSuppressThinkingWords(suppressThinkingWords bool, orchestratorModel, subagentModel string, appConfig *appconfig.Config) error {
+func validateSuppressThinkingWords(suppressThinkingWords bool, orchestratorModel, subagentModel string, appConfig *appconfig.Config, subagentRegistry *subagent.Registry) error {
 	if !suppressThinkingWords {
 		return nil
 	}
@@ -1017,9 +1073,21 @@ func validateSuppressThinkingWords(suppressThinkingWords bool, orchestratorModel
 		return fmt.Errorf("orchestrator and subagents use different models (%q vs %q)", orchestratorModel, subagentModel)
 	}
 	if appConfig != nil {
-		for _, sub := range assets.GetSubagents() {
-			if setting, ok := appConfig.GetModelForAgent(sub.Name); ok && setting.Model != orchestratorModel {
-				return fmt.Errorf("subagent %q uses a different model (%q vs %q)", sub.Name, setting.Model, orchestratorModel)
+		if subagentRegistry == nil {
+			builtIns, _ := subagent.BuiltInSpecs()
+			subagentRegistry = subagent.NewRegistry(builtIns, nil)
+		}
+		for _, sub := range subagentRegistry.All() {
+			if setting, ok := appConfig.GetModelForAgent(sub.Name); ok {
+				if setting.Model != orchestratorModel {
+					return fmt.Errorf("subagent %q uses a different model (%q vs %q)", sub.Name, setting.Model, orchestratorModel)
+				}
+				continue
+			}
+			if sub.Model != "" {
+				if setting, ok := appConfig.GetModelByRef(sub.Model); ok && setting.Model != orchestratorModel {
+					return fmt.Errorf("subagent %q uses a different model (%q vs %q)", sub.Name, setting.Model, orchestratorModel)
+				}
 			}
 		}
 	}
