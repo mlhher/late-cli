@@ -820,6 +820,30 @@ func main() {
 		toolSync.refresh(p, mcpClient, pluginManager, enabledTools)
 	}
 
+	// bootstrapReady closes when runBootstrap's MCP connections and backend
+	// discovery finish. The root orchestrator's run waits on it (inside its
+	// worker goroutine) so the first request advertises tools registered
+	// during bootstrap; subagent orchestrators never get the gate and never
+	// wait. The --prompt path is unaffected: StartPromptMsg is sent after
+	// runBootstrap returns, so the gate is already closed there.
+	bootstrapReady := make(chan struct{})
+	rootAgent.SetBootstrapGate(bootstrapReady)
+
+	// Show and clear the "waiting for bootstrap" status line while the
+	// first request sits on the gate. The orchestrator's own reportf
+	// diagnostics surface as toasts, which the bootstrap status line
+	// hides, so the waiting indication must be a status message. false
+	// fires on gate close, stop, and timeout alike, and the final
+	// bootstrap status (Active:false) is sent after
+	// close(bootstrapReady), so the line always clears.
+	rootAgent.SetBootstrapGateWaitNotifier(func(isWaiting bool) {
+		if isWaiting {
+			p.Send(tui.BootstrapStatusMsg{Text: bootstrapGateWaitStatusText, Active: true})
+		} else {
+			p.Send(tui.BootstrapStatusMsg{Text: ""}) // Active:false → clears status line
+		}
+	})
+
 	// Wire TUI integration
 	go func() {
 		// Set messenger first
@@ -861,7 +885,7 @@ func main() {
 
 		// Wait only in this background goroutine: the TUI remains usable while
 		// connections and discovery finish, but --prompt needs their results.
-		runBootstrap(p, mcpClient, config, c, subagentClient, sess, enabledTools, pluginManager, toolSync, *suppressThinkingWordsReq, explicitUserLogitBias, explicitSubagentLogitBias, configLoadWarning)
+		runBootstrap(p, mcpClient, config, c, subagentClient, sess, enabledTools, pluginManager, toolSync, *suppressThinkingWordsReq, explicitUserLogitBias, explicitSubagentLogitBias, configLoadWarning, bootstrapReady)
 
 		if *promptReq != "" {
 			p.Send(tui.StartPromptMsg(*promptReq))
@@ -947,6 +971,11 @@ func deriveEffectiveSessionID(historyPath string) string {
 	}
 	return id
 }
+
+// bootstrapGateWaitStatusText is the status-line text the root
+// orchestrator's gate-wait notifier shows while the first request waits on
+// the bootstrap gate; the orchestrator clears it when the wait ends.
+const bootstrapGateWaitStatusText = "Waiting for MCP servers and backend discovery to finish..."
 
 // initialBootstrapStatus decides what the TUI status bar shows before the
 // async backend-discovery messages arrive. A failed app-config load returns
@@ -1468,7 +1497,7 @@ func ForwardOrchestratorEvents(p *tea.Program, o common.Orchestrator) {
 // runBootstrap runs startup work (MCP connections and LLM backend discovery)
 // concurrently in the background so the TUI renders immediately. It streams live
 // animated status updates into the UI and completes when all tasks finish.
-func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, c *client.Client, subagentClient *client.Client, sess *session.Session, enabledTools map[string]bool, pluginManager *plugin.PluginManager, toolSync *pluginToolSync, suppressThinkingWords bool, explicitUserLogitBias, explicitSubagentLogitBias map[string]int, configLoadWarning string) {
+func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, c *client.Client, subagentClient *client.Client, sess *session.Session, enabledTools map[string]bool, pluginManager *plugin.PluginManager, toolSync *pluginToolSync, suppressThinkingWords bool, explicitUserLogitBias, explicitSubagentLogitBias map[string]int, configLoadWarning string, bootstrapReady chan struct{}) {
 	var (
 		wg             sync.WaitGroup
 		mu             sync.Mutex
@@ -1600,6 +1629,7 @@ func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, 
 
 	// Wait for all background bootstrap tasks to finish
 	wg.Wait()
+	close(bootstrapReady)
 
 	// Build final summary
 	mu.Lock()

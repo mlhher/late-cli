@@ -12,7 +12,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -494,5 +496,502 @@ func TestBaseOrchestrator_CancelDuringRunDoesNotCommitQueuedMessages(t *testing.
 		if m.Content.String() == "turn 2" {
 			t.Fatalf("turn 2 was committed to session history despite cancellation")
 		}
+	}
+}
+
+// TestSetBootstrapGateClosedChannelIsNoOp pins the --prompt path contract:
+// the gate channel is closed before the first run, so the worker-goroutine
+// wait must return immediately instead of blocking or panicking.
+func TestSetBootstrapGateClosedChannelIsNoOp(t *testing.T) {
+	o := NewBaseOrchestrator("gate-test", nil, nil, 0)
+	ready := make(chan struct{})
+	close(ready)
+
+	o.SetBootstrapGate(ready)
+
+	select {
+	case <-o.bootstrapGate:
+		// already closed: the worker's <-gate returns immediately
+	default:
+		t.Fatal("gate channel was closed, but receiving from it blocked")
+	}
+}
+
+// TestSubmitGatedWithholdsRequestUntilGateCloses drives the gate end to
+// end: while the gate is open, run() must not let a request out, and once
+// the gate closes the withheld run must proceed and complete.
+func TestSubmitGatedWithholdsRequestUntilGateCloses(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalSessionDir := session.SessionDir
+	session.SessionDir = func() (string, error) { return tmpDir, nil }
+	t.Cleanup(func() { session.SessionDir = originalSessionDir })
+
+	// Only the LLM request itself is counted: a turn also issues auxiliary
+	// /props and /v1/models GETs that are not the request the gate holds.
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			requests.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	historyPath := filepath.Join(tmpDir, "session.json")
+	c := client.NewClient(client.Config{BaseURL: ts.URL})
+	sess := session.New(c, historyPath, nil, "", false)
+	o := NewBaseOrchestrator("gate-withhold", sess, nil, 1)
+
+	ready := make(chan struct{})
+	o.SetBootstrapGate(ready)
+
+	if err := o.Submit("hello", nil); err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("expected 0 LLM requests while the gate is open, got %d", got)
+	}
+
+	close(ready)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		o.mu.RLock()
+		running := o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running := o.isRunning
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("orchestrator is still running after the gate closed")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 LLM request after the gate closed, got %d", got)
+	}
+}
+
+// TestSubmitGatedCancelDuringGateAbortsBeforeRequest pins the stop-during-
+// bootstrap contract: a Cancel() while run() is waiting on the gate aborts
+// the run before any request goes out, and the stop is still honored
+// (StopRequestedEvent) instead of being silently dropped.
+func TestSubmitGatedCancelDuringGateAbortsBeforeRequest(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalSessionDir := session.SessionDir
+	session.SessionDir = func() (string, error) { return tmpDir, nil }
+	t.Cleanup(func() { session.SessionDir = originalSessionDir })
+
+	// Only the LLM request itself is counted: a turn also issues auxiliary
+	// /props and /v1/models GETs that are not the request the gate holds.
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			requests.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	historyPath := filepath.Join(tmpDir, "session.json")
+	c := client.NewClient(client.Config{BaseURL: ts.URL})
+	sess := session.New(c, historyPath, nil, "", false)
+	o := NewBaseOrchestrator("gate-abort", sess, nil, 1)
+
+	var notifyMu sync.Mutex
+	notified := []bool{}
+	o.SetBootstrapGateWaitNotifier(func(isWaiting bool) {
+		notifyMu.Lock()
+		notified = append(notified, isWaiting)
+		notifyMu.Unlock()
+	})
+
+	ready := make(chan struct{})
+	o.SetBootstrapGate(ready)
+
+	if err := o.Submit("hello", nil); err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("expected 0 LLM requests while the gate is open, got %d", got)
+	}
+
+	o.Cancel()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		o.mu.RLock()
+		running := o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running := o.isRunning
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("orchestrator is still running after Cancel()")
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("expected 0 LLM requests after a stop during the gate wait, got %d", got)
+	}
+
+	stopRequested := false
+drain:
+	for {
+		select {
+		case ev := <-o.Events():
+			if _, ok := ev.(common.StopRequestedEvent); ok {
+				stopRequested = true
+			}
+		default:
+			break drain
+		}
+	}
+	if !stopRequested {
+		t.Fatal("expected a StopRequestedEvent after a stop during the gate wait")
+	}
+
+	notifyMu.Lock()
+	gotNotified := append([]bool{}, notified...)
+	notifyMu.Unlock()
+	if len(gotNotified) != 2 || gotNotified[0] != true || gotNotified[1] != false {
+		t.Fatalf("gate-wait notifier fired %v, want exactly [true false] on the stop path", gotNotified)
+	}
+}
+
+// TestSubmitGatedProceedsOnTimeoutWithoutWedging pins the degraded path: a
+// gate that never closes must not wedge the first request or the TUI —
+// run() proceeds on the bootstrapGateTimeout, degraded, with a diagnostic.
+func TestSubmitGatedProceedsOnTimeoutWithoutWedging(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalSessionDir := session.SessionDir
+	session.SessionDir = func() (string, error) { return tmpDir, nil }
+	t.Cleanup(func() { session.SessionDir = originalSessionDir })
+
+	// Only the LLM request itself is counted: a turn also issues auxiliary
+	// /props and /v1/models GETs that are not the request the gate holds.
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			requests.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	historyPath := filepath.Join(tmpDir, "session.json")
+	c := client.NewClient(client.Config{BaseURL: ts.URL})
+	sess := session.New(c, historyPath, nil, "", false)
+	o := NewBaseOrchestrator("gate-timeout", sess, nil, 1)
+	o.bootstrapGateTimeout = 50 * time.Millisecond
+
+	ready := make(chan struct{}) // never closed
+	o.SetBootstrapGate(ready)
+
+	if err := o.Submit("hello", nil); err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		o.mu.RLock()
+		running := o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running := o.isRunning
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("run wedged on the never-closing gate")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 LLM request after the gate timeout, got %d", got)
+	}
+}
+
+// TestSubmitGatedTimeoutClearsGateForSubsequentRuns pins the one-shot
+// contract: a gate that times out on the first wait is consumed (the
+// field is cleared), so a later submit passes through immediately instead
+// of paying the full timeout again.
+func TestSubmitGatedTimeoutClearsGateForSubsequentRuns(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalSessionDir := session.SessionDir
+	session.SessionDir = func() (string, error) { return tmpDir, nil }
+	t.Cleanup(func() { session.SessionDir = originalSessionDir })
+
+	// Only the LLM request itself is counted: a turn also issues auxiliary
+	// /props and /v1/models GETs that are not the request the gate holds.
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			requests.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	historyPath := filepath.Join(tmpDir, "session.json")
+	c := client.NewClient(client.Config{BaseURL: ts.URL})
+	sess := session.New(c, historyPath, nil, "", false)
+	o := NewBaseOrchestrator("gate-one-shot", sess, nil, 1)
+	o.bootstrapGateTimeout = 100 * time.Millisecond
+
+	ready := make(chan struct{}) // never closed
+	o.SetBootstrapGate(ready)
+
+	if err := o.Submit("first", nil); err != nil {
+		t.Fatalf("first Submit failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		o.mu.RLock()
+		running := o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running := o.isRunning
+	gateCleared := o.bootstrapGate == nil
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("first run still running after the gate timeout")
+	}
+	if !gateCleared {
+		t.Fatal("timed-out gate was not consumed: bootstrapGate is still set")
+	}
+
+	// Simulate the 30s default scale: with the gate still installed the
+	// second run would block 10s on the open gate; the one-shot clear must
+	// let it through immediately.
+	o.bootstrapGateTimeout = 10 * time.Second
+	if err := o.Submit("second", nil); err != nil {
+		t.Fatalf("second Submit failed: %v", err)
+	}
+	deadline = time.Now().Add(1 * time.Second)
+	for {
+		o.mu.RLock()
+		running = o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running = o.isRunning
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("second run wedged on a gate that was already consumed")
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 LLM requests, got %d", got)
+	}
+}
+
+// TestBootstrapGateWaitNotifierFiresOnStartAndTimeoutEnd pins the
+// gate-wait notification on the timeout outcome: the notifier fires true
+// when run() starts waiting and false when the wait times out, and the
+// timeout diagnostic still lands after the clear.
+func TestBootstrapGateWaitNotifierFiresOnStartAndTimeoutEnd(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalSessionDir := session.SessionDir
+	session.SessionDir = func() (string, error) { return tmpDir, nil }
+	t.Cleanup(func() { session.SessionDir = originalSessionDir })
+
+	// Only the LLM request itself is counted: a turn also issues auxiliary
+	// /props and /v1/models GETs that are not the request the gate holds.
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			requests.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	historyPath := filepath.Join(tmpDir, "session.json")
+	c := client.NewClient(client.Config{BaseURL: ts.URL})
+	sess := session.New(c, historyPath, nil, "", false)
+	o := NewBaseOrchestrator("gate-notify-timeout", sess, nil, 1)
+	o.bootstrapGateTimeout = 50 * time.Millisecond
+
+	var notifyMu sync.Mutex
+	notified := []bool{}
+	o.SetBootstrapGateWaitNotifier(func(isWaiting bool) {
+		notifyMu.Lock()
+		notified = append(notified, isWaiting)
+		notifyMu.Unlock()
+	})
+
+	var diagMu sync.Mutex
+	var diags []string
+	o.SetDiagnostics(func(msg string) {
+		diagMu.Lock()
+		diags = append(diags, msg)
+		diagMu.Unlock()
+	})
+
+	ready := make(chan struct{}) // never closed
+	o.SetBootstrapGate(ready)
+
+	if err := o.Submit("hello", nil); err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		o.mu.RLock()
+		running := o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running := o.isRunning
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("run wedged on the never-closing gate")
+	}
+
+	notifyMu.Lock()
+	gotNotified := append([]bool{}, notified...)
+	notifyMu.Unlock()
+	if len(gotNotified) != 2 || gotNotified[0] != true || gotNotified[1] != false {
+		t.Fatalf("gate-wait notifier fired %v, want exactly [true false]", gotNotified)
+	}
+
+	diagMu.Lock()
+	gotDiags := append([]string{}, diags...)
+	diagMu.Unlock()
+	timedOutReported := false
+	for _, line := range gotDiags {
+		if strings.Contains(line, "bootstrap did not finish") {
+			timedOutReported = true
+		}
+	}
+	if !timedOutReported {
+		t.Fatalf("expected the gate-timeout diagnostic, got %q", gotDiags)
+	}
+
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 LLM request, got %d", got)
+	}
+}
+
+// TestBootstrapGateWaitNotifierFiresOnStartWhenGateCloses pins the
+// gate-close outcome: the notifier fires true when the wait starts and
+// false when the gate closes, and no timeout diagnostic is reported.
+func TestBootstrapGateWaitNotifierFiresOnStartWhenGateCloses(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalSessionDir := session.SessionDir
+	session.SessionDir = func() (string, error) { return tmpDir, nil }
+	t.Cleanup(func() { session.SessionDir = originalSessionDir })
+
+	// Only the LLM request itself is counted: a turn also issues auxiliary
+	// /props and /v1/models GETs that are not the request the gate holds.
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			requests.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	historyPath := filepath.Join(tmpDir, "session.json")
+	c := client.NewClient(client.Config{BaseURL: ts.URL})
+	sess := session.New(c, historyPath, nil, "", false)
+	o := NewBaseOrchestrator("gate-notify-close", sess, nil, 1)
+	o.bootstrapGateTimeout = 5 * time.Second // must NOT fire: the gate closes first
+
+	var notifyMu sync.Mutex
+	notified := []bool{}
+	o.SetBootstrapGateWaitNotifier(func(isWaiting bool) {
+		notifyMu.Lock()
+		notified = append(notified, isWaiting)
+		notifyMu.Unlock()
+	})
+
+	var diagMu sync.Mutex
+	var diags []string
+	o.SetDiagnostics(func(msg string) {
+		diagMu.Lock()
+		diags = append(diags, msg)
+		diagMu.Unlock()
+	})
+
+	ready := make(chan struct{})
+	o.SetBootstrapGate(ready)
+
+	if err := o.Submit("hello", nil); err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(ready)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		o.mu.RLock()
+		running := o.isRunning
+		o.mu.RUnlock()
+		if !running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	o.mu.RLock()
+	running := o.isRunning
+	o.mu.RUnlock()
+	if running {
+		t.Fatalf("run wedged after the gate closed")
+	}
+
+	notifyMu.Lock()
+	gotNotified := append([]bool{}, notified...)
+	notifyMu.Unlock()
+	if len(gotNotified) != 2 || gotNotified[0] != true || gotNotified[1] != false {
+		t.Fatalf("gate-wait notifier fired %v, want exactly [true false]", gotNotified)
+	}
+
+	diagMu.Lock()
+	gotDiags := append([]string{}, diags...)
+	diagMu.Unlock()
+	for _, line := range gotDiags {
+		if strings.Contains(line, "bootstrap did not finish") {
+			t.Fatalf("gate closed before the timeout, but a timeout diagnostic was reported: %q", gotDiags)
+		}
+	}
+
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 LLM request, got %d", got)
 	}
 }
