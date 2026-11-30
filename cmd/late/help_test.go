@@ -24,7 +24,7 @@ func newHelpTestFlagSet(t *testing.T) *flag.FlagSet {
 		def := name == "use-tools" || name == "enable-bash" || name == "enable-subagents"
 		fs.Bool(name, def, "usage of "+name)
 	}
-	strs := []string{"system-prompt", "system-prompt-file", "append-system-prompt", "theme", "prompt", "logit-bias", "subagent-logit-bias"}
+	strs := []string{"system-prompt", "system-prompt-file", "append-system-prompt", "theme", "prompt", "logit-bias", "subagent-logit-bias", "vte-compat"}
 	for _, name := range strs {
 		fs.String(name, "", "usage of "+name)
 	}

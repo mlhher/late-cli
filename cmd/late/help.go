@@ -18,7 +18,7 @@ var flagGroups = []struct {
 	note    string
 }{
 	{"General", []string{"help", "version"}, ""},
-	{"Session & startup", []string{"continue", "continue-project", "prompt", "theme", "show-cwd"}, ""},
+	{"Session & startup", []string{"continue", "continue-project", "prompt", "theme", "show-cwd", "vte-compat"}, ""},
 	{"System prompt", []string{"system-prompt", "system-prompt-file", "append-system-prompt", "inject-cwd", "gemma-thinking"}, ""},
 	{"Model & streaming", []string{"logit-bias", "suppress-thinking-words", "max-stream-retries", "loop-threshold"}, ""},
 	{"Subagents", []string{"enable-subagents", "subagent-max-turns", "subagent-logit-bias", "save-subagent-histories", "max-async-subagents", "auto-switch-view-on-spawn"}, ""},

@@ -22,6 +22,7 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // StreamMsg is the TUI-wrapper for session stream events
@@ -110,6 +111,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case transcriptRenderedMsg:
 		m.applyTranscript(event)
 		return m.present(nil)
+	case tea.ModeReportMsg:
+		// bubbletea switches its renderer to grapheme widths when the
+		// terminal reports mode 2027 in any of these states (tea.go); follow
+		// it so layout and renderer keep measuring alike.
+		if event.Mode == ansi.ModeUnicodeCore {
+			m.graphemeWidth = event.Value == ansi.ModeReset || event.Value == ansi.ModeSet || event.Value == ansi.ModePermanentlySet
+			return m.present(nil)
+		}
 	case OrchestratorEventMsg:
 		if _, ok := event.Event.(common.ContentEvent); ok {
 			updated, cmd := m.updateChat(msg)

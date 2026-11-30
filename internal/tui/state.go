@@ -223,6 +223,18 @@ type Model struct {
 	// prefixed with its [HH:MM:SS] render of the recorded receive time.
 	ShowTimestamps bool
 
+	// VTECompat applies sanitizeVTE to every frame: the workaround for VTE
+	// terminals painting their profile background after style resets.
+	// Resolved from --vte-compat / LATE_VTE_COMPAT / config vte-compat in
+	// cmd/late; NewModel defaults it on.
+	VTECompat bool
+
+	// graphemeWidth mirrors the renderer's width method: true once the
+	// terminal confirmed Unicode mode 2027 (bubbletea then measures by
+	// grapheme cluster, like lipgloss), false while it measures by wcwidth,
+	// its default. See cellwidth.go.
+	graphemeWidth bool
+
 	// Message popup (click a transcript message) & Toast tracking
 	MessageMenu     *messageMenu
 	ToastMessage    string

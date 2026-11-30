@@ -34,6 +34,9 @@ type messageMenuItem struct {
 // shifts the transcript afterwards cannot change what its actions act on.
 type messageMenu struct {
 	agentID string
+	// narrow: the renderer measures by wcwidth, so the card's text must go
+	// through narrowClusters before layout (cellwidth.go).
+	narrow bool
 	block   RenderBlock
 	title   string
 	code    string // fenced code block under the click; empty when none
@@ -80,7 +83,11 @@ func (mm *messageMenu) layout(screenW, screenH int) menuLayout {
 
 	// Preview of the message, quoted.
 	bar := bg.Foreground(activeBorder).Render("│ ")
-	for _, p := range previewLines(mm.block.Content, inner-2, menuPreviewMax) {
+	preview := mm.block.Content
+	if mm.narrow {
+		preview = narrowClusters(preview)
+	}
+	for _, p := range previewLines(preview, inner-2, menuPreviewMax) {
 		lines = append(lines, line(bar+bg.Foreground(subtextColor).Italic(true).Render(p)))
 	}
 	lines = append(lines, blank)
@@ -118,6 +125,11 @@ func (mm *messageMenu) layout(screenW, screenH int) menuLayout {
 		Padding(menuPadY, menuPadX).
 		Render(strings.Join(lines, "\n"))
 
+	if mm.narrow {
+		// The card is drawn over the screen after the screen-wide pass, so
+		// it gets its own (a no-op unless something above slipped through).
+		box = narrowClusters(box)
+	}
 	l := menuLayout{box: box, w: lipgloss.Width(box), h: lipgloss.Height(box)}
 	l.x = max(0, (screenW-l.w)/2)
 	l.y = max(0, (screenH-l.h)/2)
@@ -249,7 +261,7 @@ func (m *Model) openMessageMenu(x, y int) bool {
 		return false
 	}
 
-	mm := &messageMenu{agentID: m.Focused.ID(), block: *block, title: "Message"}
+	mm := &messageMenu{agentID: m.Focused.ID(), narrow: m.narrowText(), block: *block, title: "Message"}
 	if line < len(s.Transcript.rows) {
 		mm.code = codeBlockAt(block.Content, ansi.Strip(s.Transcript.rows[line]))
 	}
@@ -433,8 +445,11 @@ func codeBlockAt(content, row string) string {
 			if l == "" {
 				continue
 			}
-			if strings.Contains(l, needle) || (len([]rune(l)) >= 4 && strings.Contains(needle, l)) {
-				return strings.Join(body, "\n")
+			// Rows on screen may show the narrowed form (cellwidth.go).
+			for _, l := range []string{l, narrowClusters(l)} {
+				if strings.Contains(l, needle) || (len([]rune(l)) >= 4 && strings.Contains(needle, l)) {
+					return strings.Join(body, "\n")
+				}
 			}
 		}
 		i = j

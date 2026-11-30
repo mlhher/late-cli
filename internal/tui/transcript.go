@@ -76,6 +76,7 @@ type transcriptState struct {
 	width        int
 	theme        string
 	timestamps   bool
+	narrow       bool // rows were laid out from narrowClusters text
 }
 
 type transcriptRenderedMsg struct {
@@ -89,6 +90,7 @@ type transcriptRenderedMsg struct {
 	width        int
 	theme        string
 	timestamps   bool
+	narrow       bool
 	rows         []string
 	blocks       []RenderBlock
 	toolRows     map[int]string
@@ -365,6 +367,7 @@ func (m *Model) applyTranscript(result transcriptRenderedMsg) {
 	t.toolRows = result.toolRows
 	t.width, t.theme = result.width, result.theme
 	t.timestamps = result.timestamps
+	t.narrow = result.narrow
 	t.offset = min(t.offset, max(0, len(t.rows)-m.Viewport.Height()))
 	s.RenderBlocks = result.blocks
 	if result.partial {
@@ -388,7 +391,11 @@ func (m *Model) renderTranscriptCmd() tea.Cmd {
 	// toggling /timestamps must discard cached block rows so prefixes are
 	// added or removed on the next pass.
 	timestampsChanged := t.timestamps != m.ShowTimestamps
-	if t.width != width || t.theme != string(styles) || timestampsChanged {
+	// Likewise the width method: rows laid out for one renderer mode are
+	// wrong for the other (see cellwidth.go).
+	narrow := m.narrowText()
+	narrowChanged := t.narrow != narrow
+	if t.width != width || t.theme != string(styles) || timestampsChanged || narrowChanged {
 		t.dirty = true
 	}
 	if t.busy || !t.dirty {
@@ -399,7 +406,7 @@ func (m *Model) renderTranscriptCmd() tea.Cmd {
 	id, generation := m.Focused.ID(), t.generation
 	oldCache := t.cache
 	oldFragments := t.fragments
-	if t.width != width || t.theme != string(styles) || timestampsChanged {
+	if t.width != width || t.theme != string(styles) || timestampsChanged || narrowChanged {
 		oldCache = nil
 		oldFragments = nil
 	}
@@ -530,7 +537,7 @@ func (m *Model) renderTranscriptCmd() tea.Cmd {
 		var renderer *glamour.TermRenderer
 		var rendererErr error
 		initialized := false
-		result := transcriptRenderedMsg{activities: make(map[int]string), toolRows: make(map[int]string), partial: partial, welcome: welcome, id: id, generation: generation, width: width, theme: theme, timestamps: showTimestamps, cache: make(map[string][]string, len(entries))}
+		result := transcriptRenderedMsg{activities: make(map[int]string), toolRows: make(map[int]string), partial: partial, welcome: welcome, id: id, generation: generation, width: width, theme: theme, timestamps: showTimestamps, narrow: narrow, cache: make(map[string][]string, len(entries))}
 		markdown := func(source string) string {
 			if !initialized {
 				renderer, rendererErr = glamour.NewTermRenderer(glamour.WithStylesFromJSONBytes([]byte(theme)), glamour.WithWordWrap(assistantReplyContentWidth(width)), glamour.WithPreservedNewLines())
@@ -547,6 +554,12 @@ func (m *Model) renderTranscriptCmd() tea.Cmd {
 		}
 		r := transcriptRowRenderer{width: width, background: bg, answer: answerStyle, thought: reasoningStyle, markdown: markdown, plainTheme: plainTheme, old: oldFragments, next: make(map[string][]string)}
 		for _, entry := range entries {
+			// Copy and the code-block lookup use the text as written; only
+			// the displayed copy is narrowed.
+			source := entry.content
+			if narrow {
+				entry = narrowEntry(entry)
+			}
 			key := fmt.Sprintf("%t:%d:%s:%d:%s:%d:%s:%v:%s:%s", entry.active, len(entry.role), entry.role, len(entry.content), entry.content, len(entry.reasoning), entry.reasoning, entry.labels, entry.raw, entry.timestamp)
 			rows, ok := oldCache[key]
 			if ok && entry.active {
@@ -698,7 +711,7 @@ func (m *Model) renderTranscriptCmd() tea.Cmd {
 				}
 			}
 			result.rows = append(result.rows, rows...)
-			result.blocks = append(result.blocks, RenderBlock{MessageIndex: entry.index, Content: entry.content, StartLine: start, EndLine: len(result.rows) - 1})
+			result.blocks = append(result.blocks, RenderBlock{MessageIndex: entry.index, Content: source, StartLine: start, EndLine: len(result.rows) - 1})
 		}
 		if !welcome && len(result.rows) > 0 {
 			spacer := lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", width))

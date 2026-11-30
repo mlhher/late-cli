@@ -192,6 +192,14 @@ Click any message to open its actions over a dimmed screen. **Copy** puts the fu
 
 ---
 
+## Terminal Display
+
+**Windows:** If text looks garbled, overlaps, or leaves bits of old lines behind, update Windows Terminal. Versions older than 1.22 use an outdated console layer (ConPTY) that draws Late's screen incorrectly; updating to 1.22 or newer fixes it ([#162](https://github.com/mlhher/late-cli/issues/162)).
+
+**VTE terminals (Ptyxis, GNOME Terminal, etc.):** These terminals can paint parts of Late's screen in their own background color instead of Late's. Late detects them and corrects this automatically. If detection fails, for example over SSH, start Late with `--vte-compat on`.
+
+---
+
 ## Tool Approval
 
 Potentially destructive commands and file changes require approval unless you have already granted permission for that scope.

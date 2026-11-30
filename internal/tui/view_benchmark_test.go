@@ -226,7 +226,7 @@ func BenchmarkSanitizeVTE(b *testing.B) {
 	b.ReportAllocs()
 
 	for i := 0; i < b.N; i++ {
-		_ = sanitizeVTE(input, 120)
+		_ = sanitizeVTE(input, 120, cellWidth{})
 	}
 }
 

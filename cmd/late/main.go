@@ -126,6 +126,7 @@ func main() {
 	continueReq := flag.Bool("continue", false, "Resume the most recently updated session, regardless of which project directory it was started in.")
 	continueProjectReq := flag.Bool("continue-project", false, "Resume the most recently updated session for the current project (git repo root of the working directory, or the working directory outside a repo); mutually exclusive with -continue.")
 	showCWDReq := flag.Bool("show-cwd", true, "Show the git branch / working directory in the status bar.")
+	vteCompatReq := flag.String("vte-compat", "", "Background fix for VTE terminals (GNOME Terminal, Ptyxis, Tilix): auto (on when $VTE_VERSION is set), on or off. Env: LATE_VTE_COMPAT.")
 	themeReq := flag.String("theme", "", "Plugin theme id ('plugin:name' or bare name); env: LATE_THEME.")
 	promptReq := flag.String("prompt", "", "Start the agent immediately with this prompt.")
 	logitBiasReq := flag.String("logit-bias", "", "Main-agent token bias: JSON object or comma-separated TOKEN_ID:BIAS pairs.")
@@ -764,6 +765,11 @@ func main() {
 		model.SubagentInfo = resolvedSubagentConfig.Model
 	}
 	model.ShowCWD = *showCWDReq
+	vteCompat, vteErr := appconfig.ResolveVTECompat(appConfig, *vteCompatReq, os.LookupEnv)
+	if vteErr != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", vteErr)
+	}
+	model.VTECompat = vteCompat
 	model.AutoSwitchViewOnSpawn = autoSwitchViewOnSpawn
 	// Set ShowTodoPane BEFORE the SetSize calls below: SetSize -> updateLayout
 	// reserves the side-pane width for terminals >= 85 cols and silently
