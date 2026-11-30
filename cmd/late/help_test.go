@@ -181,6 +181,7 @@ func TestWriteHelpSections(t *testing.T) {
 	for _, want := range []string{
 		"Usage:", "Commands:", "Flags:",
 		"session list [-v]", "session load <id>", "session delete <id>",
+		"subagent list | ls", "subagent show <name>", "subagent init [--project] <name>", "subagent validate",
 		"plugin list | ls", "plugin install | i", "plugin remove | rm | uninstall",
 		"plugin update [<name>]", "worktree create <path> [branch]", "worktree active",
 		"ask-for-user-approval",

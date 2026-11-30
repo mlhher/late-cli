@@ -91,7 +91,6 @@ func (t *ToolAdapter) Name() string {
 	return common.SanitizeToolName(t.mcpTool.Name)
 }
 
-
 // BareName returns the bare (unnamespaced) tool name as reported by the MCP
 // server. Used by the tool-enable config check for backwards compatibility
 // with configs written before namespacing was introduced.
@@ -102,6 +101,11 @@ func (t *ToolAdapter) BareName() string {
 // Description returns the tool description.
 func (t *ToolAdapter) Description() string {
 	return t.mcpTool.Description
+}
+
+// ToolSource identifies MCP-backed tools for subagent allowlist matching.
+func (t *ToolAdapter) ToolSource() string {
+	return "mcp"
 }
 
 // Parameters returns the tool parameters schema.
@@ -267,6 +271,7 @@ func (c *Client) assignToolNames(serverName string, adapters []*ToolAdapter) {
 		a.name = uniq[i]
 	}
 }
+
 // handleToolListChanged re-discovers tools for a server when the SDK notifies
 // us of a tools/list change. It removes stale tool adapters for that server
 // and re-enumerates via the session's paginating Tools iterator.

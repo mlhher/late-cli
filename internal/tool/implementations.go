@@ -283,8 +283,10 @@ func (t *ShellTool) WrapError(ctx context.Context, err error) error {
 	orchestratorID := common.GetOrchestratorID(ctx)
 
 	var errorMsg string
-	if strings.Contains(strings.ToLower(orchestratorID), "coder") {
+	if t.HasWriteTools || strings.Contains(strings.ToLower(orchestratorID), "coder") {
 		errorMsg = fmt.Sprintf("Do not use %s commands like `cat > file` or `echo > file` to write files. Use the native `write_file` or `target_edit` tools instead. %s", shellDisplayName(), err.Error())
+	} else if role := strings.TrimSpace(t.Role); role != "" && !strings.EqualFold(role, "Orchestrator") {
+		errorMsg = fmt.Sprintf("File writes are forbidden in your current role as %s. %s", role, err.Error())
 	} else {
 		errorMsg = fmt.Sprintf("You are an architect/planner agent. You cannot write files. To modify files, you must delegate to a coder subagent. %s", err.Error())
 	}
@@ -424,7 +426,7 @@ func (t ShellTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 
 	if err != nil {
 		sandwich := ""
-		if orchestratorID := common.GetOrchestratorID(ctx); strings.Contains(strings.ToLower(orchestratorID), "coder") {
+		if orchestratorID := common.GetOrchestratorID(ctx); t.HasWriteTools || strings.Contains(strings.ToLower(orchestratorID), "coder") {
 			sandwich = "\n\n=========================================\nSYSTEM DIRECTIVE:\nYou just encountered an error. If fixing this requires modifying components or architecture you were not explicitly instructed to edit, YOU MUST ABORT AND RETURN TO THE MAIN AGENT.\n========================================="
 		}
 

@@ -19,6 +19,7 @@ import (
 	"late/internal/orchestrator"
 	"late/internal/plugin"
 	"late/internal/session"
+	"late/internal/subagent"
 )
 
 // TestPluginInlineTool_RequiresConfirmation guards the documented contract
@@ -347,12 +348,26 @@ func TestValidateSuppressThinkingWords(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateSuppressThinkingWords(tt.suppressThinkingWords, tt.orchestratorModel, tt.subagentModel, tt.appConfig)
+			err := validateSuppressThinkingWords(tt.suppressThinkingWords, tt.orchestratorModel, tt.subagentModel, tt.appConfig, nil)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("validateSuppressThinkingWords() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
+
+	t.Run("custom subagent frontmatter model mismatch fails", func(t *testing.T) {
+		reg := subagent.NewRegistry([]subagent.Spec{
+			{Name: "reviewer", Description: "Reviews", Model: "fast", SystemPrompt: "Review"},
+		}, nil)
+		cfg := &appconfig.Config{
+			Models: []appconfig.ModelSetting{
+				{ID: "fast", Model: "model-b"},
+			},
+		}
+		if err := validateSuppressThinkingWords(true, "model-a", "model-a", cfg, reg); err == nil {
+			t.Errorf("expected mismatch error for custom subagent frontmatter model")
+		}
+	})
 }
 
 func TestBuildMiddlewares_SubagentInheritsPluginHooks(t *testing.T) {

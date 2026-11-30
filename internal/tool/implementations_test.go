@@ -823,6 +823,22 @@ func TestBashTool_WrapError(t *testing.T) {
 	if wrappedOtherErr.Error() != expectedOtherStr {
 		t.Errorf("Expected wrapped non-cd error to match %q, got %q", expectedOtherStr, wrappedOtherErr.Error())
 	}
+
+	// Custom write-capable subagent should get write_file/target_edit guidance, not planner error.
+	writeSubagent := ShellTool{HasWriteTools: true, Role: "DocWriter"}
+	docCtx := context.WithValue(context.Background(), common.OrchestratorIDKey, "doc-writer-subagent-0")
+	wrappedWriteErr := writeSubagent.WrapError(docCtx, otherErr)
+	if !strings.Contains(wrappedWriteErr.Error(), "write_file") || strings.Contains(wrappedWriteErr.Error(), "architect/planner") {
+		t.Errorf("expected write-tool guidance for DocWriter, got %q", wrappedWriteErr.Error())
+	}
+
+	// Custom read-only subagent should get role-specific read-only error.
+	readOnlySubagent := ShellTool{HasWriteTools: false, Role: "Reviewer"}
+	revCtx := context.WithValue(context.Background(), common.OrchestratorIDKey, "reviewer-subagent-0")
+	wrappedReadErr := readOnlySubagent.WrapError(revCtx, otherErr)
+	if !strings.Contains(wrappedReadErr.Error(), "forbidden in your current role as Reviewer") {
+		t.Errorf("expected Reviewer read-only guidance, got %q", wrappedReadErr.Error())
+	}
 }
 
 func TestShellTool_Description(t *testing.T) {
