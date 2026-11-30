@@ -215,7 +215,7 @@ late-podman -- --continue
 
 > **注意：** `late-podman` 需要安装了 Podman 的 Linux。它包含额外的 SELinux 支持，并在 Silverblue 和 Universal Blue 镜像上开箱即用。
 
-> **注意：** Devcontainer 配置可以声明额外的挂载。Late 在构建沙箱时会遵守这些配置。
+> **注意：** Devcontainer 配置可以声明额外的挂载。Late 在构建容器时会遵守这些配置。
 
 ---
 
@@ -385,6 +385,6 @@ Late 的原生搜索工具会自动遵守你项目的 `.gitignore`，通过排�
 | `--max-stream-retries <n>` | 每次 LLM 流式调用的最大重试次数，采用叠加抖动的指数退避（默认：10）；`0` 表示禁用流式重试。环境变量：`LATE_MAX_STREAM_RETRIES` |
 | `--loop-threshold <n>` | 连续出现这么多个相同的工具调用轮次后先警告、再停止（默认：5）；`0` 表示禁用。环境变量：`LATE_LOOP_THRESHOLD` |
 | `--ask-for-user-approval` | 要求对危险命令进行用户批准（默认值；覆盖 `config.json` 中的 `permission-mode`） |
-| `--i-promise-i-have-backups-and-will-not-file-issues` | 运行所有工具而不需要用户确认（覆盖 `config.json` 中的 `permission-mode`） |
+| `--i-promise-i-have-backups-and-will-not-file-issues`, `--yolo` | 运行所有工具而不需要用户确认（覆盖 `config.json` 中的 `permission-mode`） |
 
-上面的两个权限标志互斥：`--ask-for-user-approval` 和 `--i-promise-i-have-backups-and-will-not-file-issues` 最多只能传入一个。
+上面的两个权限标志互斥：`--ask-for-user-approval` 和 `--i-promise-i-have-backups-and-will-not-file-issues`（别名 `--yolo`）最多只能传入一个。

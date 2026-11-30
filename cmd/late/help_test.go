@@ -16,7 +16,7 @@ func newHelpTestFlagSet(t *testing.T) *flag.FlagSet {
 	bools := []string{
 		"help", "version", "continue", "continue-project", "show-cwd", "inject-cwd", "gemma-thinking",
 		"suppress-thinking-words", "save-subagent-histories", "enable-sqz", "auto-switch-view-on-spawn",
-		"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues",
+		"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues", "yolo",
 		"enable-images",
 		"use-tools", "enable-bash", "enable-subagents",
 	}

@@ -132,7 +132,7 @@ Late prefers a located error over silently accepting a typo'd config:
 
 | Key | Type | Default | CLI flag | Description |
 | --- | --- | --- | --- | --- |
-| `permission-mode` | string | `"ask-for-user-approval"` | `--ask-for-user-approval` / `--i-promise-i-have-backups-and-will-not-file-issues` / `--force-revaluate-dangerous-commands` | How dangerous commands are supervised: one of the three mode values, each also a CLI flag; the flags override config and are mutually exclusive. |
+| `permission-mode` | string | `"ask-for-user-approval"` | `--ask-for-user-approval` / `--i-promise-i-have-backups-and-will-not-file-issues` (alias `--yolo`) | How dangerous commands are supervised: one of the two mode values, each also a CLI flag; the flags override config and are mutually exclusive. |
 
 ### Tools and output
 

@@ -23,8 +23,8 @@ var flagGroups = []struct {
 	{"Model & streaming", []string{"logit-bias", "suppress-thinking-words", "max-stream-retries", "loop-threshold"}, ""},
 	{"Subagents", []string{"enable-subagents", "subagent-max-turns", "subagent-logit-bias", "save-subagent-histories", "max-async-subagents", "auto-switch-view-on-spawn"}, ""},
 	{"Tools", []string{"use-tools", "enable-bash", "enable-images", "enable-sqz"}, ""},
-	{"Supervision & safety", []string{"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues"},
-		"These two flags are mutually exclusive: pass at most one. The default\n  (ask-for-user-approval) can be changed by adding a \"permission-mode\"\n  entry to late's config.json with one of the values above."},
+	{"Supervision & safety", []string{"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues", "yolo"},
+		"ask-for-user-approval and i-promise-... (alias: yolo) are mutually exclusive: pass at most one. The default\n  (ask-for-user-approval) can be changed by adding a \"permission-mode\"\n  entry to late's config.json with one of the values above."},
 }
 
 // writeHelp renders the full `late -h` output. src is the FlagSet whose

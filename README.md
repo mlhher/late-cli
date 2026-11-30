@@ -106,8 +106,8 @@ The orchestrator’s context grows primarily from what actually matters: your in
 | **KV-Cache** | **Ruthless KV-cache preservation (Deterministic prefixes)** | Brute-force dumping & cache-busting mode switches |
 | **Logit Biasing** | **Native EMNLP 2025 token suppression (Culls CoT bloat)** | None (Full overthinking tax paid on every turn) |
 | **Startup Time** | **Instant (<10ms native Go, feels like `htop`)** | 1s–3s+ (Node.js / Python runtimes) |
-| **System Prompt** | **~1,000 tokens (Lean & focused)** | 3,000–10,000+ tokens (From No-Workflow to Over-Constrained Bloat) |
-| **Sandboxing** | **Native rootless devcontainers (`late-podman`)** | No equivalent built-in workflow |
+| **System Prompt** | **~1,000 tokens (Lean & focused)** | 300–10,000+ tokens (From No-Workflow to Over-Constrained Bloat) |
+| **Isolation** | **Native rootless devcontainers (`late-podman`)** | No equivalent built-in workflow |
 | **Setup Required** | **None (Automatic `llama-server` on `:9931`)** | Requires provider/config setup |
 | **Telemetry** | **None** | Telemetry by default |
 
@@ -167,6 +167,10 @@ Late is engineered as an end-to-end harness:
 
 Zero config. Point `llama-server` at any GGUF and Late connects on `:9931` automatically.
 
+**How do I stop Late from asking for approval?**
+
+Run `late --yolo` (alias of `--i-promise-i-have-backups-and-will-not-file-issues`), or set `"permission-mode"` in `config.json`. Unsupervised mode is unsupported; see [Tool Approval Mode](docs/quickstart.md#tool-approval-mode-permission-mode). For full autonomy in a container, see [Run Fully Autonomously with Podman](docs/quickstart.md#run-fully-autonomously-with-podman).
+
 ---
 
 ## Model Connectivity
@@ -190,7 +194,7 @@ export OPENAI_MODEL="model-name"
 
 * **Universal Plugin System:** Extend Late with custom slash commands, MCP servers, themes, and lifecycle hooks (`onSessionStart`, `onMessageSend`, `onToolCall`, `onToolResult`). Install via `late plugin install <package>` directly. Subagents automatically inherit active plugins.
 * **Empirical Logit Biasing:** Built on [Chenlong Wang et al., Findings of EMNLP 2025](https://arxiv.org/abs/2506.08343), Late dynamically suppresses repetitive self-reflection tokens ("Wait...", "Hmm") in reasoning models via `llama-server`, reducing CoT token bloat by 27%–51% with zero loss in accuracy (may vary depending on the model).
-* **Overnight Autopilot via Podman (`late-podman`):** Run the agent in an isolated, rootless container sandbox with devcontainer support and `yolo mode`. Turn Late loose on large-scale refactors overnight without risking your host machine.
+* **Overnight Autopilot via Podman (`late-podman`):** Run the agent in an isolated, rootless container with devcontainer support and `yolo mode`. Turn Late loose on large-scale refactors overnight without risking your host machine.
 * **Parallel Subagents:** Run independent plan steps as concurrent Coder/Researcher subagents (`--max-async-subagents 2`). Workers keep the same tool pruning and context isolation, all results return to the orchestrator in a single turn, and its cache-stable prompt prefix stays intact. Off by default; match it to your backend's parallel slots (e.g. `llama-server --parallel 2`).
 * **Interactive Model Switching & Hybrid Routing:** Press `/model` to reconfigure orchestrator and worker models on the fly. Route planning to frontier reasoning models while delegating execution to fast, cost-efficient workers.
 * **Developer Ergonomics:**

@@ -111,8 +111,8 @@ late
 | **KV 缓存**     | **严格保护 KV 缓存（确定性前缀）**                        | 粗暴堆入上下文，并通过模式切换破坏缓存                         |
 | **Logit 偏置**  | **原生 EMNLP 2025 token 抑制（削减 CoT 膨胀）**        | 无（每一轮都承担完整的过度思考开销）                          |
 | **启动时间**      | **即时启动（原生 Go，<10ms，像 `htop` 一样轻快）**          | 1s–3s+（Node.js / Python 运行时）                |
-| **系统 Prompt** | **约 1,000 tokens（精简且专注）**                    | 3,000–10,000+ tokens（从毫无工作流到过度约束的臃肿 prompt） |
-| **沙箱**        | **原生 rootless devcontainers（`late-podman`）** | 无等价的内置工作流                                   |
+| **系统 Prompt** | **约 1,000 tokens（精简且专注）**                    | 300–10,000+ tokens（从毫无工作流到过度约束的臃肿 prompt） |
+| **隔离**        | **原生 rootless devcontainers（`late-podman`）** | 无等价的内置工作流                                   |
 | **所需配置**      | **无（自动连接 `:9931` 上的 `llama-server`）**        | 需要配置 provider / 模型                          |
 | **遥测**        | **无**                                        | 默认启用遥测                                      |
 
@@ -180,6 +180,10 @@ Late 被设计成一个端到端的 agent harness：
 
 零配置。让 `llama-server` 加载任意 GGUF，Late 就会自动连接到 `:9931`。
 
+**如何让 Late 不再请求授权？**
+
+运行 `late --yolo`（`--i-promise-i-have-backups-and-will-not-file-issues` 的别名），或在 `config.json` 中设置 `"permission-mode"`。无人监督模式不受官方支持；参见[工具授权模式](docs/quickstart.zh-CN.md#工具授权模式permission-mode)。如需在容器中完全自主运行，参见[使用 Podman 运行完全自主的工作流](docs/quickstart.zh-CN.md#使用-podman-运行完全自主的工作流)。
+
 ---
 
 ## 模型连接
@@ -206,7 +210,7 @@ export OPENAI_MODEL="model-name"
 
 * **经验性 Logit 偏置：** 基于 [Chenlong Wang et al., Findings of EMNLP 2025](https://arxiv.org/abs/2506.08343)，Late 通过 `llama-server` 动态抑制推理模型中重复的自我反思 token（“Wait...”、“Hmm”），可减少 27%–51% 的 CoT token 膨胀，同时不损失准确率（效果可能因模型而异）。
 
-* **通过 Podman 实现过夜无人值守（`late-podman`）：** 在支持 devcontainer 和 `yolo mode` 的隔离 rootless 容器沙箱中运行智能体。可以让 Late 通宵执行大规模重构，而无需让宿主机承担同等风险。
+* **通过 Podman 实现过夜无人值守（`late-podman`）：** 在支持 devcontainer 和 `yolo mode` 的隔离的 rootless 容器中运行智能体。可以让 Late 通宵执行大规模重构，而无需让宿主机承担同等风险。
 
 * **交互式模型切换与混合路由：** 使用 `/model` 即时重新配置编排器和 Worker 模型。可以把规划路由到前沿推理模型，同时把执行委托给快速、高性价比的 Worker。
 

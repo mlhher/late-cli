@@ -240,7 +240,7 @@ Your current workspace is mounted read-write at `/workspace`. Late keeps its own
 
 > **Note:** `late-podman` requires Linux with Podman installed. Includes additional SELinux support. Works out of the box with Silverblue and Universal Blue images.
 
-> **Note:** Devcontainer configurations may declare additional mounts. Late respects those when constructing the sandbox.
+> **Note:** Devcontainer configurations may declare additional mounts. Late respects those when constructing the container.
 
 ---
 
@@ -412,7 +412,7 @@ For non-coding use (specifically with a custom system prompt), you may also want
 | `--max-stream-retries <n>` | Max retries per LLM stream call with jittered exponential backoff (default: 10); `0` disables stream retrying. Env: `LATE_MAX_STREAM_RETRIES` |
 | `--loop-threshold <n>` | Warn, then stop, after this many identical tool-call turns in a row (default: 5); `0` disables. Env: `LATE_LOOP_THRESHOLD` |
 | `--ask-for-user-approval` | Require user approval for dangerous commands (default; overrides `config.json` `permission-mode`) |
-| `--i-promise-i-have-backups-and-will-not-file-issues` | Run every tool without user confirmation (overrides `config.json` `permission-mode`) |
+| `--i-promise-i-have-backups-and-will-not-file-issues`, `--yolo` | Run every tool without user confirmation (overrides `config.json` `permission-mode`) |
 
-The two permission flags above are mutually exclusive: pass at most one of `--ask-for-user-approval` or `--i-promise-i-have-backups-and-will-not-file-issues`.
+The two permission flags above are mutually exclusive: pass at most one of `--ask-for-user-approval` or `--i-promise-i-have-backups-and-will-not-file-issues` (alias `--yolo`).
 
