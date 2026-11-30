@@ -15,6 +15,10 @@ import (
 	"late/internal/common"
 )
 
+// doubleClickMillis is the window in which a second click on the same cell
+// counts as a double click (which opens the message menu).
+const doubleClickMillis = 500
+
 type messageMenuAction int
 
 const (

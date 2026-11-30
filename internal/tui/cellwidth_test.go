@@ -148,7 +148,7 @@ func TestMessageMenuPreviewIsNarrowed(t *testing.T) {
 			break
 		}
 	}
-	click(m, 10, row)
+	doubleClick(m, 10, row)
 	if m.MessageMenu == nil {
 		t.Fatal("menu did not open")
 	}

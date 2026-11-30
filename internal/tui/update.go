@@ -705,8 +705,16 @@ func (m Model) updateInternal(msg tea.Msg) (Model, tea.Cmd) {
 							return m, nil
 						}
 					}
-					// A click on a message opens its action popup.
-					if m.transcriptInteractive() && !m.overTodoPane(mouseMsg.X) && m.openMessageMenu(mouseMsg.X, mouseMsg.Y) {
+					// A double click on a message opens its action popup; a
+					// single click does nothing, so stray clicks never pop it.
+					now := time.Now().UnixMilli()
+					double := now-m.lastClickAt < doubleClickMillis && m.lastClickX == mouseMsg.X && m.lastClickY == mouseMsg.Y
+					if double {
+						m.lastClickAt = 0 // a third click starts over
+					} else {
+						m.lastClickX, m.lastClickY, m.lastClickAt = mouseMsg.X, mouseMsg.Y, now
+					}
+					if double && m.transcriptInteractive() && !m.overTodoPane(mouseMsg.X) && m.openMessageMenu(mouseMsg.X, mouseMsg.Y) {
 						return m, nil
 					}
 				}

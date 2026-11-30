@@ -996,7 +996,7 @@ func (m *Model) updateViewport() {
   **ctrl+x**          Clear attached files
   **ctrl+r**          Expand / collapse all tool output
   **click**           Click a tool call to expand or collapse it
-  **click**           Click a message for Copy / Copy code block / Rewind
+  **double-click**    Double-click a message for Copy / Copy code block / Rewind
   **ctrl+g** / **esc** Interrupt / stop active agent
 
 ### Slash Commands

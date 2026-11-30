@@ -63,6 +63,11 @@ func click(m *Model, x, y int) tea.Cmd {
 	return cmd
 }
 
+func doubleClick(m *Model, x, y int) {
+	click(m, x, y)
+	click(m, x, y)
+}
+
 func key(m *Model, k tea.Key) {
 	updated, _ := m.Update(tea.KeyPressMsg(k))
 	*m = updated.(Model)
@@ -78,7 +83,7 @@ func menuLabels(m *Model) []string {
 
 func TestClickOnPromptOpensMenuWithRewind(t *testing.T) {
 	m, _ := menuTestModel(t)
-	click(m, 10, screenRowOf(t, m, "first prompt"))
+	doubleClick(m, 10, screenRowOf(t, m, "first prompt"))
 	if m.MessageMenu == nil {
 		t.Fatal("click on a prompt did not open the menu")
 	}
@@ -101,7 +106,7 @@ func TestClickOnPromptOpensMenuWithRewind(t *testing.T) {
 
 func TestClickOnCodeOffersCopyCodeBlock(t *testing.T) {
 	m, _ := menuTestModel(t)
-	click(m, 10, screenRowOf(t, m, "hello menu"))
+	doubleClick(m, 10, screenRowOf(t, m, "hello menu"))
 	if m.MessageMenu == nil {
 		t.Fatal("click on a reply did not open the menu")
 	}
@@ -114,7 +119,7 @@ func TestClickOnCodeOffersCopyCodeBlock(t *testing.T) {
 
 	// The prose of the same reply offers no code block.
 	key(m, tea.Key{Code: tea.KeyEscape})
-	click(m, 10, screenRowOf(t, m, "Here you go"))
+	doubleClick(m, 10, screenRowOf(t, m, "Here you go"))
 	if got := strings.Join(menuLabels(m), ","); got != "Copy response" {
 		t.Fatalf("items on prose = %s", got)
 	}
@@ -122,7 +127,7 @@ func TestClickOnCodeOffersCopyCodeBlock(t *testing.T) {
 
 func TestMenuRewindTruncatesAndRestoresPrompt(t *testing.T) {
 	m, orch := menuTestModel(t)
-	click(m, 10, screenRowOf(t, m, "second prompt"))
+	doubleClick(m, 10, screenRowOf(t, m, "second prompt"))
 	mm := m.MessageMenu
 	if mm == nil {
 		t.Fatal("menu did not open")
@@ -143,7 +148,7 @@ func TestMenuRewindTruncatesAndRestoresPrompt(t *testing.T) {
 
 func TestMenuRewindWaitsForIdleAgent(t *testing.T) {
 	m, orch := menuTestModel(t)
-	click(m, 10, screenRowOf(t, m, "first prompt"))
+	doubleClick(m, 10, screenRowOf(t, m, "first prompt"))
 	m.GetAgentState(m.Focused.ID()).State = StateStreaming
 	key(m, tea.Key{Code: tea.KeyDown})
 	key(m, tea.Key{Code: tea.KeyEnter})
@@ -157,7 +162,7 @@ func TestMenuRewindWaitsForIdleAgent(t *testing.T) {
 
 func TestMenuIsModal(t *testing.T) {
 	m, _ := menuTestModel(t)
-	click(m, 10, screenRowOf(t, m, "first prompt"))
+	doubleClick(m, 10, screenRowOf(t, m, "first prompt"))
 	key(m, tea.Key{Code: 'x', Text: "x"})
 	if m.MessageMenu == nil {
 		t.Fatal("typing closed the overlay")
@@ -174,7 +179,7 @@ func TestMenuIsModal(t *testing.T) {
 
 func TestHoverSelectsItem(t *testing.T) {
 	m, _ := menuTestModel(t)
-	click(m, 10, screenRowOf(t, m, "first prompt"))
+	doubleClick(m, 10, screenRowOf(t, m, "first prompt"))
 	l := m.MessageMenu.layout(m.Width, m.Height)
 	updated, _ := m.Update(tea.MouseMotionMsg(tea.Mouse{X: l.x + 3, Y: l.itemRows[1]}))
 	*m = updated.(Model)
@@ -207,7 +212,7 @@ func TestCodeBlockAt(t *testing.T) {
 
 func TestDimmingKeepsTextAttributes(t *testing.T) {
 	m, _ := menuTestModel(t)
-	click(m, 10, screenRowOf(t, m, "first prompt"))
+	doubleClick(m, 10, screenRowOf(t, m, "first prompt"))
 	screen := lipgloss.NewStyle().Italic(true).Foreground(textColor).Render("thinking hard") +
 		strings.Repeat("\n", m.Height-1)
 	out := m.renderMessageMenu(screen)
@@ -233,7 +238,7 @@ func TestDimmingKeepsTextAttributes(t *testing.T) {
 // and VTE fills with the terminal's profile background.
 func TestDimmingNeverEmitsBackgroundReset(t *testing.T) {
 	m, _ := menuTestModel(t)
-	click(m, 10, screenRowOf(t, m, "first prompt"))
+	doubleClick(m, 10, screenRowOf(t, m, "first prompt"))
 	bold := lipgloss.NewStyle().Bold(true).Foreground(primaryColor).Background(appBgColor).Render("orchestrator")
 	line := bold + "  " + lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render("main")
 	out := m.renderMessageMenu(line + strings.Repeat("\n", m.Height-1))
@@ -279,5 +284,23 @@ func TestColorDimmerDarkensTowardBackground(t *testing.T) {
 	r, g, b, _ = dim(appBgColor).RGBA()
 	if r>>8 != br>>8 || g>>8 != bg>>8 || b>>8 != bb>>8 {
 		t.Fatalf("app background changed under dimming: %v", dim(appBgColor))
+	}
+}
+
+func TestSingleClickDoesNotOpenMenu(t *testing.T) {
+	m, _ := menuTestModel(t)
+	y := screenRowOf(t, m, "first prompt")
+	click(m, 10, y)
+	if m.MessageMenu != nil {
+		t.Fatal("a single click opened the menu")
+	}
+	// Two clicks on different cells are not a double click either.
+	click(m, 11, y)
+	if m.MessageMenu != nil {
+		t.Fatal("clicks on different cells opened the menu")
+	}
+	click(m, 11, y)
+	if m.MessageMenu == nil {
+		t.Fatal("a double click did not open the menu")
 	}
 }

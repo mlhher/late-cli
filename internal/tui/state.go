@@ -235,8 +235,11 @@ type Model struct {
 	// its default. See cellwidth.go.
 	graphemeWidth bool
 
-	// Message popup (click a transcript message) & Toast tracking
+	// Message popup (double-click a transcript message) & Toast tracking
 	MessageMenu     *messageMenu
+	lastClickX      int
+	lastClickY      int
+	lastClickAt     int64 // unix ms of the last left click, 0 after a double click
 	ToastMessage    string
 	ToastExpireTime int64
 	ToastWarning    bool
