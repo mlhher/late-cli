@@ -1,14 +1,18 @@
+<p align="center"><img src="assets/late-icon.svg" width="64" alt="Late"></p>
 <h1 align="center">Late</h1>
 
 <p align="center">
-  <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a>
+  <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a>
 </p>
 
+<h3 align="center">250k+ tokens 的工作量，上下文窗口只占 54k。</h3>
+
 <p align="center">
-  <b>始终保持敏锐的 AI 智能体。</b><br><br>
-  <b>64k 上下文窗口。200k+ tokens 的工作量。</b><br>
-  Late 通过隔离执行步骤，在长周期工作流中保持模型上下文的纯净。<br>
-  零配置接入任何项目。支持任何云端 Provider 或本地模型。<br>
+  传统编程智能体会被自己产生的输出淹没，直到推理能力下降。<br>
+  Late 拿掉了规划者的写入工具，并拦截一切 Bash 绕过手段。<br>
+  所有编辑都强制交给一次性的并行子智能体，代码探索也默认在那里进行。<br>
+  你的模型在长周期任务中始终保持敏锐。<br><br>
+  <b>&lt;10ms 启动的 Go 二进制 · 零依赖 · 本地或云端 · Rootless Podman</b>
 </p>
 
 <p align="center">
@@ -18,27 +22,23 @@
   <a href="https://deepwiki.com/mlhher/late-cli"><img src="https://img.shields.io/badge/DeepWiki-docs-blue.svg?style=flat" alt="DeepWiki"></a>
 </p>
 
-> [在本地 LLM 工作流中超越 Claude Code 和 Codex](https://agentnativedev.medium.com/outperforming-claude-code-and-codex-for-local-llm-workflows-5de0e2b1add5) — Agent Native
->
-> **“你解决了我的本地 AI 编程问题。”** — Reddit
->
-> **“Late-CLI 太惊艳了……它是真正的隐藏宝藏。”** — GitHub Discussions
->
-> **“同一个模型在 Late 里感觉更聪明。”** — Reddit
->
-> **Built with Late：** Late 本身主要就是使用 Late 开发的。
-
 <div align="center">
-  <br/>
-  <img src="assets/late-subagent-handoff.png" alt="Late Orchestrator planning a multi-phase implementation and spawning the first subagent">
-  <br/>
-    <i>Late 自主规划、委托并解决复杂的多步合并冲突。</i>
-  <br/><br/>
+  <img src="assets/late-subagent-handoff.png" alt="Late 在 late-podman 中单次自主运行 23 分钟：13+ 个并行子智能体共消耗 254k tokens，而编排器保持在 54k">
+  <br>
+  <sub><b>在 <code>late-podman</code> 中单次自主运行 23 分 16 秒：</b>13+ 个并行子智能体共消耗 254k tokens，<br/>编排器始终保持在 54k，在 Late 自身的 Go 代码库中实现了一个包含 13 个单元的功能及测试。</sub>
 </div>
 
-## 10 秒快速开始
+<br/>
 
-单个静态编译二进制文件。零依赖。无需 Python venv，也无需 Node.js。
+> **[在本地 LLM 工作流中超越 Claude Code 和 Codex](https://agentnativedev.medium.com/outperforming-claude-code-and-codex-for-local-llm-workflows-5de0e2b1add5)** — Agent Native<br>
+> *“同一个模型，用 Late 感觉更聪明。”* — Reddit<br>
+> *“你帮我解决了本地 AI 编程的问题。”* — Reddit<br>
+> *“Late-CLI 太惊艳了……真正的宝藏项目。”* — GitHub Discussions<br>
+> **Built with Late：** Late 本身主要就是用 Late 开发的。
+
+## 10 秒快速上手
+
+单个静态编译的 Go 二进制文件。零依赖。不需要 Python venv，也不需要 Node.js。
 
 ```bash
 # Linux / macOS (Homebrew)
@@ -51,148 +51,77 @@ curl -sfL https://raw.githubusercontent.com/mlhher/late-cli/main/install.sh | ba
 ```
 
 ```bash
-# 在任意项目中以交互模式启动
-cd your-project
-late
+# 在任意项目中以交互模式启动（自动连接 :9931 上的 llama-server）
+cd your-project && late
 ```
 
-**手动下载二进制文件：[Linux、macOS、原生 Windows](https://github.com/mlhher/late-cli/releases)**
+*手动下载二进制文件：[Linux、macOS、原生 Windows](https://github.com/mlhher/late-cli/releases)*
 
-一个二进制文件。零配置。如果 `llama-server` 已经运行，Late 会自动发现它。
+📖 [**阅读快速入门指南**](./docs/quickstart.zh-CN.md)，了解持久化设置、Podman 自主运行、MCP 与 Skills、Git worktree 以及快捷键。
 
-📖 [**阅读快速入门指南**](./docs/quickstart.zh-CN.md)，了解持久化设置、完全自主的容器化工作流、MCP 和 Skills 配置、Git worktrees、快捷键等设置详情。
+---
 
-## 架构瓶颈
+## 为什么传统智能体会退化（以及 Late 如何避免）
 
-**问题：** 标准编程智能体仍然让主智能体直接吸收代码库扫描、编译器错误、文件读取、失败的 diff 和重试结果，并把这些内容不断堆积到同一条持续膨胀的轨迹里。随着这些执行噪音在 KV 缓存中累积，模型的推理质量会严重下降。你以为是模型的问题，其实是架构的问题。
+**问题所在：** 传统编程智能体会把代码库扫描、编译器报错、文件读取和失败的 diff 全部堆进同一条不断增长的轨迹。当执行噪音填满 KV 缓存，模型的推理能力随之崩溃——不是你的模型不行，而是 harness 污染了它的上下文。
 
-> **1. 40% 崩塌：** 即使所有 token 在技术上都与任务相关，一旦上下文利用率跨过 40–50%，长上下文 LLM 的**推理准确率最高仍会下降约 45%**（[Weiwei Wang et al., arXiv 2026: Intelligence Degradation in Long-Context LLMs](https://arxiv.org/abs/2601.15300)）。
+> **1. 40% 崩塌：** 即使所有 token 在技术上都与任务相关，一旦上下文利用率超过 40–50%，长上下文 LLM 的**推理准确率最多会下降约 45%**（[Weiwei Wang et al., arXiv 2026: Intelligence Degradation in Long-Context LLMs](https://arxiv.org/abs/2601.15300)）。
 >
-> **2. 过度思考税：** 推理模型会把**27%–51% 的轨迹浪费在冗余的自我反思循环**（“Wait...”、“Hmm”）上，却没有带来准确率提升（[Chenlong Wang et al., EMNLP 2025: Wait, We Don't Need to "Wait"! Removing Thinking Tokens Improves Reasoning Efficiency](https://arxiv.org/abs/2506.08343)）。
+> **2. 过度思考税：** 推理模型会把 **27%–51% 的轨迹**浪费在冗余的自我反思循环上（“Wait...”、“Hmm”），却没有带来任何准确率提升（[Chenlong Wang et al., EMNLP 2025: Wait, We Don't Need to "Wait"! Removing Thinking Tokens Improves Reasoning Efficiency](https://arxiv.org/abs/2506.08343)）。
 
 <br/>
 
-**Late 的解决方案：** Late 将“思考”和“执行”拆开，并把**核心上下文视为稀缺资源**：
+**Late 的方案：** Late 把**核心上下文视为稀缺资源**：
 
-1. **架构级强制隔离：** 主编排器严格负责规划与验证。它会在彼此隔离的上下文中启动临时的 Coder 和 Researcher 子智能体。当子智能体完成原子任务后，其充满执行噪音的草稿上下文会被销毁。只有结构化、高信息密度的诊断结果会返回给主编排器。
+1. **硬性工具裁剪（而非 Prompt 建议）：** 编排器根本没有文件写入工具，会修改仓库的 Bash 重定向会在 AST 层面被拦截。子智能体没有编排工具，也无法递归创建智能体。
+2. **一次性 Worker 上下文：** 所有编辑和大部分代码库分析都在全新的临时 Researcher 或 Coder 草稿上下文中执行。完成后，grep 结果、编译日志和失败的 diff 全部清除——只有结构化、高信息密度的诊断结果返回给编排器。
+3. **并行子智能体：** 互不依赖的计划步骤在相互隔离的 Worker 中并发执行（`--max-async-subagents`），所有结果在同一轮内返回给编排器，且不会破坏其 KV 缓存前缀。可在本地扩展（`llama-server --parallel`），也可使用云端服务（例如 [DeepSeek-Flash](https://api-docs.deepseek.com/quick_start/pricing)）。
+4. **混合模型路由（`/model`）：** 让前沿推理模型坐在上下文极小的编排器位置上，把大量执行 token 交给廉价的 API 或本地 Worker——也可以在单张 GPU 上 100% 本地运行。
+5. **实时 Logit 偏置（EMNLP 2025）：** 在 `llama.cpp`/`llama-server` 上，Late 会实时抑制冗余的填充型思考 token（“Wait...”、“Hmm”），在不牺牲准确率的前提下回收被浪费的 CoT 算力（效果因模型而异）。
 
-2. **一次性测试时算力：** Worker 可以消耗远超单条有效推理轨迹所能干净容纳的总推理量。Late 用廉价算力换取有界、高信噪比的编排器上下文。
+另请参阅[功能对比](#功能对比)、[常见问题](#常见问题)和[架构详解](./docs/architecture.zh-CN.md)。
 
-3. **经验性 Logit 偏置：** Late 为 `llama.cpp` / `llama-server` 实现了实时 logit biasing。它会动态抑制冗余的思考 token，回收浪费在 CoT 上的算力，同时为真正有用的推理保留空间（效果因模型而异）。
+```mermaid
+flowchart TD
+    U["用户 Prompt"] --> O["主编排器（仅规划与验证 · 无写入工具）"]
+    O -->|"限定范围的调研任务"| R["Researcher 子智能体（全新上下文 · 1..N 并行）"]
+    O -->|"限定范围的编辑任务"| C["Coder 子智能体（全新上下文 · 1..N 并行）"]
+    R --> W["草稿上下文清除（丢弃 grep、日志、diff）"]
+    C --> W
+    R -->|"仅返回结构化诊断"| O
+    C -->|"仅返回结构化诊断"| O
+```
 
-4. **物理工具注册表裁剪：** 编排器没有文件写入工具，仓库修改类 Bash 命令会被阻止，也无法绕过委托机制。子智能体没有编排工具，也不能递归创建其他智能体。
-
-5. **并行子智能体：** 当 `max_async_subagents` 大于 1 时，`spawn_subagents` 会替代 `spawn_subagent`，互不依赖的计划步骤可通过它在一次调用中以并发、完全隔离的 Coder 或 Researcher 子智能体运行，所有结果在同一轮中一并返回给编排器。请将 `max_async_subagents` 设置为后端可并行处理的数量：本地例如 `llama-server --parallel 2`，或使用托管服务商，例如 [DeepSeek-Flash](https://api-docs.deepseek.com/quick_start/pricing)，最多支持 2,500 个并发请求。
-
-请参阅[功能矩阵](#功能矩阵)和[常见问题](#常见问题)，了解直接对比和真实使用案例。
-
-<div align="center">
-  <br/>
-  <img src="assets/workflow.jpg" alt="Late 架构：主编排器将任务路由到临时子智能体，并自动销毁其上下文">
-  <br/>
-</div>
-
-编排器上下文的增长主要来自真正重要的内容：你的指令、计划以及可验证的结果，而不是为了得到这些结果而产生的每一次 grep、编译器追踪、失败修改和被放弃的假设。
-
-**一个拥有 64k 上下文窗口的模型，不再只能处理 64k 规模的任务。** 累计任务可以增长到数十万 tokens，而编排器仍保持在自身有效的上下文预算内，把新的工作委托到全新的上下文中，而不是继续背负完整的执行历史。
-
-**同一个模型在 Late 中感觉更聪明，是因为这套架构保护了它做出重要决策时所使用的上下文。**
+**64k 上下文预算的模型，不再只能做 64k 规模的任务。** 累计工作量可以扩展到数十万 tokens，而编排器始终保持在自己的最佳状态区间内，让同一个模型显得更聪明。
 
 ---
 
-## 功能矩阵
+## 功能对比
 
-|               | Late                                         | 传统智能体循环                                     |
-| :------------ | :------------------------------------------- | :------------------------------------------ |
-| **工作流**       | **自主编排：始终处于规划状态**                            | 手动切换 Build / Plan 模式                        |
-| **实现任务**      | **强制使用临时 Coder 子智能体（完成即清空）**                 | 委托可选，或与主上下文直接执行混用                           |
-| **探索任务**      | **强制使用临时 Researcher 子智能体（完成即清空）**            | 探索过程仍可能累积在主轨迹中                              |
-| **工具强制约束**    | **物理工具命名空间裁剪（硬边界）**                          | 通常依赖策略 / prompt                             |
-| **KV 缓存**     | **严格保护 KV 缓存（确定性前缀）**                        | 粗暴堆入上下文，并通过模式切换破坏缓存                         |
-| **Logit 偏置**  | **原生 EMNLP 2025 token 抑制（削减 CoT 膨胀）**        | 无（每一轮都承担完整的过度思考开销）                          |
-| **启动时间**      | **即时启动（原生 Go，<10ms，像 `htop` 一样轻快）**          | 1s–3s+（Node.js / Python 运行时）                |
-| **系统 Prompt** | **约 1,000 tokens（精简且专注）**                    | 300–10,000+ tokens（从毫无工作流到过度约束的臃肿 prompt） |
-| **隔离**        | **原生 rootless devcontainers（`late-podman`）** | 无等价的内置工作流                                   |
-| **所需配置**      | **无（自动连接 `:9931` 上的 `llama-server`）**        | 需要配置 provider / 模型                          |
-| **遥测**        | **无**                                        | 默认启用遥测                                      |
+| | Late | 单体式 / 可选子智能体的智能体 |
+| :--- | :--- | :--- |
+| **编排器能否编辑文件？** | **物理上禁止（AST 拦截 + 工具裁剪）** | 允许（核心上下文随之退化） |
+| **工作流** | **编排器始终处于规划状态** | 手动切换 Plan / Build 模式 |
+| **Worker** | **编辑必须使用，调研默认使用（用完即清）** | 委托可选，噪音会渗入主上下文 |
+| **KV 缓存** | **确定性、缓存稳定的前缀** | 模式切换和 prompt 变动导致缓存失效 |
+| **模型路由** | **混合路由（`/model`：前沿模型做大脑 + 廉价/本地 Worker）** | 主模型把前沿 token 浪费在执行噪音上 |
+| **Logit 偏置** | **原生 EMNLP 2025 CoT 抑制** | 无（每一轮都要付完整的过度思考税） |
+| **启动时间** | **<10ms 原生 Go（零依赖）** | 1s–3s+（Node.js / Python 运行时） |
+| **系统 Prompt** | **约 1,000 tokens** | 300–10,000+ tokens |
+| **通宵自主运行** | **内置 rootless Podman（`late-podman`）** | 无对应工作流 |
+| **本地 LLM 配置** | **零配置（自动连接 `:9931` 上的 `llama-server`）** | 需手动配置 provider / endpoint |
+| **遥测** | **无** | 通常默认开启 |
 
-<p align="center"><b>如果 Late 让你的模型感觉更聪明，<a href="https://github.com/mlhher/late-cli">欢迎在 GitHub 上给它一个 ⭐</a></b></p>
-
----
-
-## 常见问题
-
-**为什么不用可以直接编辑仓库的传统智能体？**
-
-因为“可选委托”和“架构边界”不是一回事。如果主智能体仍然可以继续读取文件、执行命令、编辑代码、重试补丁并直接吸收工具输出，那么它的核心轨迹仍然会随着工作量不断膨胀。
-
-Late 让这种情况无法发生。编排器负责规划与验证，隔离的 Worker 负责执行。这种结构性的纪律能确保模型不会陷入执行噪音中，也不会因此收敛于不完整的解决方案。Late 会在干净的上下文中持续拆解任务，直到所有目标全部完成。
-
-**其他工具不是也已经有子智能体了吗？**
-
-很多现代工具都有子智能体。真正的区别在于是否强制执行：在 Late 中，Worker 不是一条可以由主智能体选择绕过的可选支路。Late 会在**架构层面强制执行**隔离：
-
-* **强制先规划再拆解：** 在触碰代码之前，任务会先被拆解成原子化、可验证的步骤。
-
-* **可执行的诊断报告：** 子智能体返回结构化、高信息密度的报告，而不是有损摘要，让编排器专注于它最擅长的事情：**规划**（仅此而已）。
-
-* **工具注册表裁剪：** 编排器从物理层面上就没有文件写入工具，因此无法贸然直接修改代码。子智能体则没有编排工具，也不能递归创建智能体。
-
-**不能用插件重建这套工作流吗？**
-
-如果一个智能体系统的底层编排循环从一开始就不是围绕这种架构设计的，那么即使通过插件或扩展尝试加入隔离，也无法真正强制执行这种边界。Late 不只是“提供子智能体”，而是在架构层面强制使用它们。编排器在物理上无法编辑文件（无论通过工具还是 Bash），而 Worker 在架构上与编排职责彻底分离。第三方插件无法复刻这种结构性约束。
-
-**小型或量化的本地模型真的能处理复杂的真实世界任务吗？**
-
-可以。这正是 Late 被设计出来要解决的问题。
-
-反复使用通过 `llama-server` 运行的**35B-A3B、3-bit 量化模型**进行本地测试时，我们观察到了一个稳定一致的模式：Late 可以消耗远超编排器自身需要保留的总推理量。
-
-在一次具有代表性的运行中，所有智能体累计执行了**200,000+ tokens**，而编排器始终保持在 **64k tokens 以下**。模型自主解决了一个相互交织的 6 文件 merge conflict，其中包含跨文件重构、重复逻辑和微妙回归；随后在一次性的 `late-podman` 容器中成功编译并通过了全部测试。同一个模型在传统的单体架构中处理相同任务时，随着工作轨迹增长而反复失败。
-
-这就是 Late 面向本地模型的实际原因：**它把上下文容量问题转化为算力问题。** 如果推理发生在本地，或者足够便宜，你就可以投入更多 Worker 算力，而不是要求一个越来越被污染的上下文记住所有事情。在本地测试中，这让较小的模型能够持续处理规模更大、周期更长的任务，远超单条有效轨迹通常能够承载的范围。
-
-**这不会造成智能体之间信息丢失的“传话游戏”吗？**
-
-不会。在真实世界测试中，结果恰恰相反。
-
-子智能体会被明确要求返回简洁的摘要，包括它做了什么、什么有效、相对于原始计划发生了哪些变化，以及哪些架构假设可能是错误的。这样，编排器可以专注于重要的失败并迅速调整方向，而不必继承执行过程中产生的每一次文件读取、Git 操作、测试结果、lint 错误和构建日志。
-
-在测试中，Qwen3.6-35B-A3B 及其 finetune 等模型能够返回结构化摘要，使编排器无需继承 Worker 的完整推理历史，就能立即调整后续轨迹。这让核心上下文持续聚焦于整体架构，并让 Late 能够投入显著更多的一次性 Worker 算力，而不会拖累那个真正负责重要决策的上下文。
-
-模型没有变。架构变了。
-
-**除了子智能体之外，Late 还做了什么？**
-
-Late 被设计成一个端到端的 agent harness：
-
-* **完整插件系统：** 可从默认 registry、npm、Git 仓库或本地目录安装插件，并完整支持任何语言实现的自定义 Skills、slash 命令、主题和生命周期 hooks。
-
-* **Sub-10ms 启动：** 原生 Go 二进制文件，零运行时依赖。像 `htop` 或 `nvim` 一样瞬间启动，避免 Node.js 或 Python 带来的迟缓启动时间和额外内存占用。
-
-* **主动认知锚定：** Late 不会让模型盲猜工具语义，而是在相关时机注入有针对性的上下文提示和 sentinel 反馈，让模型把算力从理解工具机制中释放出来，专注于解决代码问题。
-
-* **零 Prompt 重处理：** 与那些手动切换“Plan”和“Build”模式、导致 prompt cache 失效并推高延迟与成本的工具不同，Late 始终维持确定性、缓存稳定的 prompt 前缀。
-
-* **精确范围控制，而非 AST 膨胀：** Late 不会在每一轮把数千个静态 AST tokens 塞进 prompt，而是由编排器直接向子智能体提供精确的行范围和任务指令。
-
-**Late 支持本地模型吗？**
-
-零配置。让 `llama-server` 加载任意 GGUF，Late 就会自动连接到 `:9931`。
-
-**如何让 Late 不再请求授权？**
-
-运行 `late --yolo`（`--i-promise-i-have-backups-and-will-not-file-issues` 的别名），或在 `config.json` 中设置 `"permission-mode"`。无人监督模式不受官方支持；参见[工具授权模式](docs/quickstart.zh-CN.md#工具授权模式permission-mode)。如需在容器中完全自主运行，参见[使用 Podman 运行完全自主的工作流](docs/quickstart.zh-CN.md#使用-podman-运行完全自主的工作流)。
+<p align="center"><b>如果 Late 让你的模型变得更聪明，<a href="https://github.com/mlhher/late-cli">欢迎在 GitHub 上点个 ⭐</a>。</b></p>
 
 ---
 
-## 模型连接
+## 模型接入
 
-Late 完全与模型无关。
+Late 与模型无关——可以 100% 本地运行、使用云端，或随时拆分编排器和 Worker 所用的模型。
 
 **本地模型（零配置）：**
-
-无需任何配置。Late 默认连接端口 `:9931` 上的 `llama.cpp`（即 `llama-server` 的默认端口）。
+用任意 GGUF 在 `:9931` 端口启动 `llama-server`，然后运行 `late` 即可。
 
 **云端 Provider（DeepSeek、Claude、GPT、Kimi、GLM、OpenRouter）：**
 
@@ -202,44 +131,83 @@ export OPENAI_API_KEY="your-api-key"
 export OPENAI_MODEL="model-name"
 ```
 
+在 TUI 中输入 `/model` 可实时切换模型；如需在 `config.json` 中持久化编排器/Worker 混合路由，请参阅[高级模型配置](./docs/quickstart.zh-CN.md#高级模型配置models-和-agent_models)。
+
 ---
 
-## 功能
+## 更多功能
 
-* **通用插件系统：** 使用自定义 slash 命令、MCP 服务器、主题和生命周期 hooks（`onSessionStart`、`onMessageSend`、`onToolCall`、`onToolResult`）扩展 Late。可直接通过 `late plugin install <package>` 安装。子智能体会自动继承已启用的插件。
+* **通宵自动驾驶（`late-podman`）：** 在隔离的 rootless 容器中无人值守运行 Late，支持 devcontainer 和 `--yolo` 模式，大规模重构也不会危及宿主机。
+* **通用插件系统：** 可用任意语言扩展 Late，支持自定义 slash 命令、MCP 服务器、主题以及生命周期 hooks（`onSessionStart`、`onMessageSend`、`onToolCall`、`onToolResult`），通过 `late plugin install <package>` 安装。子智能体会自动继承已启用的插件。
+* **开发者体验：** `/compose`（在 `$EDITOR` 中编写多行 prompt）、`/rewind`（可视化历史回溯与对话分支）、`/infobar` 和 `/timestamps`（持久化开关），以及 `late --prompt "..."`（可脚本化的会话）。
+* **精确匹配 Diff 与 Sentinel 守卫：** 严格的 `search`/`replace` 编辑，匹配失败时自动自我修复（编辑会明确报错，绝不悄悄损坏文件），并提前检测循环、注入纠正提示。
+* **可审计的子智能体记录：** 可选择将每次 Worker 运行的完整记录和元数据保存到磁盘。调试通宵任务时完全透明，又不会污染编排器的活动上下文。
+* **原生工具与生态：** 内置离线 `cl100k` BPE tokenizer、遵循 `.gitignore`/`.llmignore` 的代码库搜索、零开销的 **MCP** 与 **Agent Skills** 支持，以及用于并行分支会话的 **Git Worktree**。
 
-* **经验性 Logit 偏置：** 基于 [Chenlong Wang et al., Findings of EMNLP 2025](https://arxiv.org/abs/2506.08343)，Late 通过 `llama-server` 动态抑制推理模型中重复的自我反思 token（“Wait...”、“Hmm”），可减少 27%–51% 的 CoT token 膨胀，同时不损失准确率（效果可能因模型而异）。
+---
 
-* **通过 Podman 实现过夜无人值守（`late-podman`）：** 在支持 devcontainer 和 `yolo mode` 的隔离的 rootless 容器中运行智能体。可以让 Late 通宵执行大规模重构，而无需让宿主机承担同等风险。
+## 常见问题
 
-* **交互式模型切换与混合路由：** 使用 `/model` 即时重新配置编排器和 Worker 模型。可以把规划路由到前沿推理模型，同时把执行委托给快速、高性价比的 Worker。
+<details>
+<summary><b>其他编程智能体不是已经有子智能体了吗？</b></summary>
 
-* **开发者体验：**
+很多现代工具都把子智能体作为一条可选支路，主智能体随时可以绕过。Late 则在**架构层面强制**隔离：
 
-  * `/compose`：打开你偏好的 `$EDITOR`（Neovim、Vim、Helix、VS Code），编写复杂的多行指令。
-  * `/rewind`：可视化历史回溯器，用于回退轮次并从旧的对话状态创建分支。
-  * `late --prompt "..."`：使用预设 prompt 启动会话，适合从其他脚本中调用 Late。
+* **强制先规划再拆解：** 在动代码之前，任务会先被拆分成原子化、可验证的步骤。
+* **可执行的诊断报告：** 子智能体返回结构化、高信息密度的报告，而不是原始日志，让编排器专注于规划和验证。
+* **物理裁剪工具注册表：** 编排器没有文件写入工具，无法绕过委托；子智能体没有编排工具，也无法递归创建智能体。
 
-* **可审计的子智能体历史：** 完整的子智能体对话记录和元数据都会持久化到磁盘，便于彻底审计和调试，同时不会污染编排器的活动上下文窗口。可选的持久化机制可以节省磁盘空间，同时确保你仍能调试过夜无人值守任务。
+</details>
 
-* **精确匹配 Diff 与自主修复：** 严格的 `search` / `replace` 编辑机制，并在匹配失败时自动尝试自我修复。修改会明确失败，绝不会悄悄损坏文件。
+<details>
+<summary><b>简单的改动为什么不让主智能体直接编辑文件？</b></summary>
 
-* **预防式 Sentinel 反馈：** 内置工具守卫会检测常见的智能体失败模式，并在模型陷入幻觉循环之前立即注入纠正性上下文。
+因为“可选委托”算不上架构边界。一旦主智能体可以在主轨迹里读文件、跑构建、改 diff、重试补丁，执行噪音就会不断累积，推理也会逐渐退化到只给出部分修复。Late 让直接编辑变得不可能——每一次代码库修改都经由一次性 Worker 完成，核心规划者在所有目标完成之前始终保持干净。
 
-* **真正的 cl100k BPE 离线 Tokenizer：** 内置 tokenizer 可离线计算真实 BPE token 数，无需任何启发式估算。
+</details>
 
-* **原生上下文感知搜索：** 高性能代码库搜索，使用 globster 过滤，并遵循 `.gitignore` 和 `.llmignore`。
+<details>
+<summary><b>不能在其他智能体上用插件重建这套工作流吗？</b></summary>
 
-* **Agent Skills 与 MCP 支持：** 原生支持外部 Model Context Protocol（MCP）服务器和第三方 Agent Skills，几乎无需额外配置。
+不能。第三方插件运行在一个并非围绕硬隔离设计的编排循环之上。在单体式 harness 里，靠 prompt 或扩展 hook 无法复现物理的工具命名空间裁剪、在 AST 层面拦截 Shell 输出重定向，以及扁平、不可递归的 Worker 隔离（`Depth = 1`）。
 
-* **Git Worktree 支持：** 可在多个分支上同时运行彼此独立的并行智能体实例，且不会发生上下文串扰。
+</details>
+
+<details>
+<summary><b>小型或量化的本地模型真的能完成复杂的真实任务吗？</b></summary>
+
+能——Late 正是为此而生。
+
+我们通过 `llama-server` 反复用 **3-bit 量化的 35B-A3B 模型**在本地测试，观察到一个稳定的规律：Late 投入的 Worker 总算力可以远超编排器自身保留的量。在一次有代表性的运行中，所有智能体累计消耗了 **200,000+ tokens**，而编排器始终低于 **64k tokens**，自主解决了一个牵涉 6 个文件、相互交织的 merge conflict，其中包含跨文件重构、重复逻辑和隐蔽的回归问题——最终在一次性的 `late-podman` 容器中顺利编译并通过全部测试。而同一个模型在单体式 harness 中屡屡失败。
+
+把上下文容量转化为一次性的 Worker 算力，较小的本地模型也能完成远超单条轨迹极限的任务。
+
+</details>
+
+<details>
+<summary><b>这样不会变成“传话游戏”，在智能体之间丢失上下文吗？</b></summary>
+
+实际情况恰好相反。子智能体被要求返回简洁、结构化的报告，内容包括具体改动、测试结果、与计划的偏差以及被推翻的假设。
+
+在测试中，`Qwen3.6-35B-A3B` 及其微调版本等模型返回的信息足以让编排器在失败时立即调整方向，而不必继承成千上万行的 grep、git 命令、lint 错误和构建日志。模型没有变——变的是保护它决策上下文的架构。
+
+</details>
+
+<details>
+<summary><b>如何让 Late 不再请求工具授权？</b></summary>
+
+运行 `late --yolo`（`--i-promise-i-have-backups-and-will-not-file-issues` 的别名），或在 `config.json` 中设置 `"permission-mode"`。无人监督模式不受官方支持；参见[工具授权模式](docs/quickstart.zh-CN.md#工具授权模式permission-mode)。如需在隔离容器中完全自主运行，参见[使用 Podman 运行完全自主的工作流](docs/quickstart.zh-CN.md#使用-podman-运行完全自主的工作流)。
+
+</details>
+
+<br>
+<p align="center"><b>问题都解答了？<a href="https://github.com/mlhher/late-cli">在 GitHub 上给 Late 点个 ⭐</a>，帮助更多人发现它。</b></p>
 
 ---
 
 ## 许可证
 
-Late 的目标是创造工程杠杆，而不是免费为 AI 初创公司提供基础设施。
+Late 的目标是创造工程杠杆，而不是给 AI 创业公司提供免费的基础设施。
 
-* **开发者免费：** 你可以免费使用 Late 为任何项目编写代码，包括商业项目。生成的代码归你所有。
-
-* **商业基础设施：** 不得对 Late 本身进行商业变现。若要将 Late 的编排引擎包装进付费服务，需要签订商业协议。**（2030 年 2 月 21 日转为 GPLv2。）**
+* **开发者免费使用：** 你可以免费使用 Late 为任何项目编写代码，包括商业项目。生成的代码归你所有。
+* **商业基础设施：** 不得将 Late 本身商业化。将 Late 的编排引擎包装成付费服务需要签订商业协议。*（将于 2030 年 2 月 21 日转为 GPLv2。）*

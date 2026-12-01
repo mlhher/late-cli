@@ -1,8 +1,8 @@
-<p align="center"><img src="assets/late-icon.svg" width="64"></p>
+<p align="center"><img src="assets/late-icon.svg" width="64" alt="Late"></p>
 <h1 align="center">Late</h1>
 
 <p align="center">
-  <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a>
+  <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a>
 </p>
 
 <h3 align="center">250k+ tokens of work. 54k in the context window.</h3>

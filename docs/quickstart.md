@@ -1,6 +1,6 @@
 # Late Quickstart Guide
 
-[English](quickstart.md) | [简体中文](quickstart.zh-CN.md)
+[English](quickstart.md) | [简体中文](quickstart.zh-CN.md) | [日本語](quickstart.ja.md)
 
 Get from install to your first autonomous coding task in a couple of minutes.
 
