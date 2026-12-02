@@ -1012,41 +1012,86 @@ func TestOrchestratorPromptSingleVsBatchSections(t *testing.T) {
 		t.Fatalf("ReadFile(instruction-orchestrator.md) error = %v", err)
 	}
 
-	render := func(batch bool) string {
+	// Render with the same marker passes, in the same order, as main():
+	// batch, single, planner, default, then ReplacePlaceholders. Like main(),
+	// only ${{MAX_ASYNC_SUBAGENTS}} is substituted; ${{CWD}} may stay as-is.
+	render := func(batch, planner bool) string {
 		s := common.ApplyOptionalSection(string(raw), "batch", batch)
 		s = common.ApplyOptionalSection(s, "single", !batch)
+		s = common.ApplyOptionalSection(s, "planner", planner)
+		s = common.ApplyOptionalSection(s, "default", !planner)
 		return common.ReplacePlaceholders(s, map[string]string{
 			"${{MAX_ASYNC_SUBAGENTS}}": "4",
 		})
 	}
 
-	batchPrompt := render(true)
-	for _, marker := range []string{"<!-- batch -->", "<!-- /batch -->", "<!-- single -->", "<!-- /single -->"} {
-		if strings.Contains(batchPrompt, marker) {
-			t.Errorf("batch prompt leaked section marker %q", marker)
-		}
+	leakedMarkers := []string{
+		"<!-- batch -->", "<!-- /batch -->",
+		"<!-- single -->", "<!-- /single -->",
+		"<!-- planner -->", "<!-- /planner -->",
+		"<!-- default -->", "<!-- /default -->",
 	}
-	if !strings.Contains(batchPrompt, "`spawn_subagents`") {
-		t.Errorf("batch prompt missing `spawn_subagents`")
+	defaultVariants := []string{
+		"Perform targeted file reads, directory listings, and searches to verify",
+		"make sure to read it first",
+		"after potentially reading an `AGENTS.md`",
 	}
-	if strings.Contains(batchPrompt, "`spawn_subagent`") {
-		t.Errorf("batch prompt must not mention singular `spawn_subagent`")
-	}
-	if strings.Contains(batchPrompt, "batch_spawn_subagents") {
-		t.Errorf("batch prompt must not mention legacy batch_spawn_subagents")
+	plannerVariants := []string{
+		"You have no direct file, shell, search, or external/MCP tool access",
+		"because you cannot read files yourself",
 	}
 
-	singlePrompt := render(false)
-	for _, marker := range []string{"<!-- batch -->", "<!-- /batch -->", "<!-- single -->", "<!-- /single -->"} {
-		if strings.Contains(singlePrompt, marker) {
-			t.Errorf("single prompt leaked section marker %q", marker)
+	for _, c := range []struct {
+		name    string
+		batch   bool
+		planner bool
+	}{
+		{name: "batch/default", batch: true, planner: false},
+		{name: "batch/planner", batch: true, planner: true},
+		{name: "single/default", batch: false, planner: false},
+		{name: "single/planner", batch: false, planner: true},
+	} {
+		prompt := render(c.batch, c.planner)
+
+		for _, marker := range leakedMarkers {
+			if strings.Contains(prompt, marker) {
+				t.Errorf("%s prompt leaked section marker %q", c.name, marker)
+			}
 		}
-	}
-	if !strings.Contains(singlePrompt, "`spawn_subagent`") {
-		t.Errorf("single prompt missing `spawn_subagent`")
-	}
-	if strings.Contains(singlePrompt, "`spawn_subagents`") {
-		t.Errorf("single prompt must not mention `spawn_subagents`")
+		if strings.Contains(prompt, "## Planner Mode") {
+			t.Errorf("%s prompt must not contain %q (the appended tail section is gone)", c.name, "## Planner Mode")
+		}
+
+		if c.batch {
+			if !strings.Contains(prompt, "`spawn_subagents`") {
+				t.Errorf("%s prompt missing `spawn_subagents`", c.name)
+			}
+			if strings.Contains(prompt, "`spawn_subagent`") {
+				t.Errorf("%s prompt must not mention singular `spawn_subagent`", c.name)
+			}
+			if strings.Contains(prompt, "batch_spawn_subagents") {
+				t.Errorf("%s prompt must not mention legacy batch_spawn_subagents", c.name)
+			}
+		} else {
+			if !strings.Contains(prompt, "`spawn_subagent`") {
+				t.Errorf("%s prompt missing `spawn_subagent`", c.name)
+			}
+			if strings.Contains(prompt, "`spawn_subagents`") {
+				t.Errorf("%s prompt must not mention `spawn_subagents`", c.name)
+			}
+		}
+
+		wantDefault := !c.planner
+		for _, variant := range defaultVariants {
+			if strings.Contains(prompt, variant) != wantDefault {
+				t.Errorf("%s prompt: contains %q = %v, want %v", c.name, variant, strings.Contains(prompt, variant), wantDefault)
+			}
+		}
+		for _, variant := range plannerVariants {
+			if strings.Contains(prompt, variant) == wantDefault {
+				t.Errorf("%s prompt: contains %q = %v, want %v", c.name, variant, strings.Contains(prompt, variant), !wantDefault)
+			}
+		}
 	}
 }
 

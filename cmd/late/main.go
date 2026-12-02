@@ -279,6 +279,8 @@ func main() {
 		content, _ := assets.PromptsFS.ReadFile("prompts/instruction-orchestrator.md")
 		systemPrompt = common.ApplyOptionalSection(string(content), "batch", batchSpawnEnabled)
 		systemPrompt = common.ApplyOptionalSection(systemPrompt, "single", !batchSpawnEnabled)
+		systemPrompt = common.ApplyOptionalSection(systemPrompt, "planner", *limitPlannerReq)
+		systemPrompt = common.ApplyOptionalSection(systemPrompt, "default", !*limitPlannerReq)
 	}
 
 	systemPrompt = common.ReplacePlaceholders(systemPrompt, map[string]string{
@@ -303,10 +305,6 @@ func main() {
 			map[string]string{
 				"${{NOTICE}}": "Bash is disabled. You must not attempt to use execute any bash commands. Doing so will result in an error.",
 			})
-	}
-
-	if *limitPlannerReq {
-		systemPrompt += "\n\n## Planner Mode\nPlanning, todos, and skill tools remain available. You have no direct file, shell, search, or external/MCP tool access: you must not attempt to read, edit, or write files, run commands, or search anything yourself; delegate all implementation work to sub-agents."
 	}
 
 	if runtime.GOOS == "windows" {
