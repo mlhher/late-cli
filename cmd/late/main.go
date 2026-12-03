@@ -553,68 +553,26 @@ func main() {
 		enabledTools["bash"] = false
 	}
 
-	// Main agent is a planner: explicitly enable planner tools and disable coding tools
-	mainTools := make(map[string]bool)
-	for k, v := range enabledTools {
-		if *limitPlannerReq {
-			mainTools[k] = false
-		} else {
-			mainTools[k] = v
-		}
-	}
-	mainTools["write_implementation_plan"] = true
-	mainTools["create_todos"] = true
-	mainTools["list_todos"] = true
-	mainTools["finish_todo"] = true
-	mainTools["write_file"] = false
-	mainTools["target_edit"] = false
-
-	subagentRegistry := tool.NewRegistry()
-	executor.RegisterTools(subagentRegistry, mainTools, "Subagent")
-	executor.RegisterExternalTools(subagentRegistry, enabledExternalTools)
-
-	sess := session.New(c, historyPath, history, systemPrompt, *useToolsReq)
-	if loadedSessionMeta != nil {
-		sess.SetSubagentMetadata(loadedSessionMeta.SubagentSeq, loadedSessionMeta.SaveSubagentHistories)
-		if loadedSessionMeta.WorkingDir != "" {
-			sess.SetWorkingDir(loadedSessionMeta.WorkingDir)
-		}
-	} else {
-		sess.SetSubagentMetadata(0, &saveSubagentHistories)
-	}
-	executor.RegisterTools(sess.Registry, mainTools, "Orchestrator")
-	if !*limitPlannerReq {
-		executor.RegisterExternalTools(sess.Registry, enabledExternalTools)
-	}
-	linkSkillScriptInheritance(sess.Registry, subagentRegistry)
-
-	// Register MCP tools into the session registry.
+	var mcpTools []tool.Tool
 	// MCP tool names are now namespaced as "{server}__{tool}" (sanitized —
 	// e.g. "graph-rag__list_files"). For backwards compatibility with
 	// configs that disable tools by bare name (e.g. "list_files": false),
 	// we check the namespaced name first, then fall back to the bare name
 	// so existing configs keep working without modification.
 	//
-	// pluginToolNames records every plugin-provided tool registered here so
-	// toolSync tracks the initial tool set.
-	var pluginToolNames []string
 	// usedToolNames records every name registered below (MCP first, then
 	// inline) so inline tools are deduped against MCP names too — without
 	// this, a plugin's inline tool can silently overwrite an MCP-backed
 	// tool that sanitizes to the same namespaced name.
 	usedToolNames := make(map[string]bool)
 	for _, t := range mcpClient.GetTools() {
-		if !mcpToolEnabled(t, enabledTools) {
-			continue
+		if mcpToolEnabled(t, enabledTools) {
+			mcpTools = append(mcpTools, t)
+			usedToolNames[t.Name()] = true
 		}
-		subagentRegistry.Register(t)
-		if !*limitPlannerReq {
-			sess.Registry.Register(t)
-		}
-		pluginToolNames = append(pluginToolNames, t.Name())
-		usedToolNames[t.Name()] = true
 	}
 
+	var inlineTools []pluginInlineTool
 	// Register inline plugin tools (declared in the manifest's `late.tools`
 	// field). Each inline tool is run as a local script via runHook and
 	// hooks into the same ToolMiddleware chain as MCP-backed tools so
@@ -625,22 +583,18 @@ func main() {
 			if !toolEnabled(enabledTools, t.Name) {
 				continue
 			}
-			subagentRegistry.Register(pluginInlineTool{
-				name:        t.Name,
-				description: t.Description,
-				parameters:  t.Parameters,
-				runner:      t.Runner,
-			})
-			if !*limitPlannerReq {
-				sess.Registry.Register(pluginInlineTool{
-					name:        t.Name,
-					description: t.Description,
-					parameters:  t.Parameters,
-					runner:      t.Runner,
-				})
-			}
-			pluginToolNames = append(pluginToolNames, t.Name)
+			inlineTools = append(inlineTools, pluginInlineTool{name: t.Name, description: t.Description, parameters: t.Parameters, runner: t.Runner})
 		}
+	}
+
+	sess, subagentRegistry, pluginToolNames := buildRegistries(c, historyPath, history, systemPrompt, *useToolsReq, enabledTools, enabledExternalTools, mcpTools, inlineTools, *limitPlannerReq)
+	if loadedSessionMeta != nil {
+		sess.SetSubagentMetadata(loadedSessionMeta.SubagentSeq, loadedSessionMeta.SaveSubagentHistories)
+		if loadedSessionMeta.WorkingDir != "" {
+			sess.SetWorkingDir(loadedSessionMeta.WorkingDir)
+		}
+	} else {
+		sess.SetSubagentMetadata(0, &saveSubagentHistories)
 	}
 
 	// Resolve theme: --theme flag > $LATE_THEME > config.json > bundled base.
@@ -929,66 +883,57 @@ func main() {
 		}
 	}()
 
-	if enableSubagents {
-		runner := func(ctx context.Context, goal string, ctxFiles []string, agentType string) (string, error) {
-			var currentSubagentClient *client.Client
-			if appConfig != nil {
-				if setting, ok := appConfig.GetModelForAgent(agentType); ok {
-					var biasForSubagent map[string]int
-					if setting.Model == resolvedSubagentConfig.Model {
-						biasForSubagent = subagentClient.LogitBias()
-					}
-					currentSubagentClient = client.NewClient(client.Config{
-						BaseURL:      setting.URL,
-						APIKey:       setting.Key,
-						Model:        setting.Model,
-						EnableImages: *enableImagesReq,
-						LogitBias:    biasForSubagent,
-						AppVersion:   common.Version,
-					})
-					currentSubagentClient.DiscoverBackend(ctx)
+	runner := func(ctx context.Context, goal string, ctxFiles []string, agentType string) (string, error) {
+		var currentSubagentClient *client.Client
+		if appConfig != nil {
+			if setting, ok := appConfig.GetModelForAgent(agentType); ok {
+				var biasForSubagent map[string]int
+				if setting.Model == resolvedSubagentConfig.Model {
+					biasForSubagent = subagentClient.LogitBias()
 				}
+				currentSubagentClient = client.NewClient(client.Config{
+					BaseURL:      setting.URL,
+					APIKey:       setting.Key,
+					Model:        setting.Model,
+					EnableImages: *enableImagesReq,
+					LogitBias:    biasForSubagent,
+					AppVersion:   common.Version,
+				})
+				currentSubagentClient.DiscoverBackend(ctx)
 			}
-			if currentSubagentClient == nil {
-				currentSubagentClient = subagentClient
-			}
-
-			child, err := agent.NewSubagentOrchestrator(currentSubagentClient, goal, ctxFiles, agentType, enabledTools, *injectCWDReq, *gemmaThinkingReq, *subagentMaxTurns, effectiveSessionID, saveSubagentHistories, rootAgent, p, subagentRegistry)
-			if err != nil {
-				return "", err
-			}
-			child.SetMiddlewares(buildMiddlewares(pluginManager, p, child.Registry()))
-
-			// Diagnostics sink: the child is its own BaseOrchestrator
-			// instance, so without this its mid-session diagnostics would
-			// fall back to raw os.Stderr and paint text over the alt-screen.
-			if bo, ok := child.(*orchestrator.BaseOrchestrator); ok {
-				bo.SetDiagnostics(diag)
-			}
-
-			res, err := child.Execute("")
-			if err != nil {
-				return "", err
-			}
-
-			if child.IsStopRequested() {
-				return fmt.Sprintf("The subagent task was explicitly cancelled by the user. Final output before cancellation:\n\n%s", res), nil
-			}
-
-			return fmt.Sprintf("The subagent successfully completed its task. Final result:\n\n%s", res), nil
+		}
+		if currentSubagentClient == nil {
+			currentSubagentClient = subagentClient
 		}
 
-		if batchSpawnEnabled {
-			sess.Registry.Register(tool.SpawnSubagentsTool{
-				Runner:        runner,
-				MaxConcurrent: maxAsyncSubagents,
-			})
-		} else {
-			sess.Registry.Register(tool.SpawnSubagentTool{
-				Runner: runner,
-			})
+		child, err := agent.NewSubagentOrchestrator(currentSubagentClient, goal, ctxFiles, agentType, enabledTools, *injectCWDReq, *gemmaThinkingReq, *subagentMaxTurns, effectiveSessionID, saveSubagentHistories, rootAgent, p, subagentRegistry)
+		if err != nil {
+			return "", err
 		}
+		child.SetMiddlewares(buildMiddlewares(pluginManager, p, child.Registry()))
+
+		// Diagnostics sink: the child is its own BaseOrchestrator
+		// instance, so without this its mid-session diagnostics would
+		// fall back to raw os.Stderr and paint text over the alt-screen.
+		if bo, ok := child.(*orchestrator.BaseOrchestrator); ok {
+			bo.SetDiagnostics(diag)
+		}
+
+		res, err := child.Execute("")
+		if err != nil {
+			return "", err
+		}
+
+		if child.IsStopRequested() {
+			return fmt.Sprintf("The subagent task was explicitly cancelled by the user. Final output before cancellation:\n\n%s", res), nil
+		}
+
+		return fmt.Sprintf("The subagent successfully completed its task. Final result:\n\n%s", res), nil
 	}
+
+	registerSpawnTool(sess, *enableSubagentsReq, *limitPlannerReq, batchSpawnEnabled,
+		tool.SpawnSubagentTool{Runner: runner},
+		tool.SpawnSubagentsTool{Runner: runner, MaxConcurrent: maxAsyncSubagents})
 
 	if _, err := p.Run(); err != nil {
 		fmt.Printf("Unspecified error: %v", err)
@@ -1540,6 +1485,77 @@ func ForwardOrchestratorEvents(p *tea.Program, o common.Orchestrator) {
 			}
 		}
 	}()
+}
+
+// buildRegistries builds the two tool registries exactly as main wires them: the
+// orchestrator session registry (planner-filtered) and the shared subagent registry,
+// which always keeps external, MCP, and inline plugin tools.
+func buildRegistries(c *client.Client, historyPath string, history []client.ChatMessage, systemPrompt string, useTools bool, enabledTools map[string]bool, enabledExternalTools map[string]common.ExternalTool, mcpTools []tool.Tool, inlineTools []pluginInlineTool, limitPlanner bool) (*session.Session, *tool.Registry, []string) {
+	// Main agent is a planner: explicitly enable planner tools and disable coding tools
+	mainTools := make(map[string]bool)
+	for k, v := range enabledTools {
+		if limitPlanner {
+			mainTools[k] = false
+		} else {
+			mainTools[k] = v
+		}
+	}
+	mainTools["write_implementation_plan"] = true
+	mainTools["create_todos"] = true
+	mainTools["list_todos"] = true
+	mainTools["finish_todo"] = true
+	mainTools["write_file"] = false
+	mainTools["target_edit"] = false
+
+	subagentRegistry := tool.NewRegistry()
+	executor.RegisterTools(subagentRegistry, mainTools, "Subagent")
+	executor.RegisterExternalTools(subagentRegistry, enabledExternalTools)
+
+	sess := session.New(c, historyPath, history, systemPrompt, useTools)
+	executor.RegisterTools(sess.Registry, mainTools, "Orchestrator")
+	if !limitPlanner {
+		executor.RegisterExternalTools(sess.Registry, enabledExternalTools)
+	}
+	linkSkillScriptInheritance(sess.Registry, subagentRegistry)
+
+	// Register MCP tools into the subagent registry and (outside planner mode) the
+	// session registry.
+	//
+	// pluginToolNames records every plugin-provided tool registered here so
+	// toolSync tracks the initial tool set.
+	var pluginToolNames []string
+	for _, t := range mcpTools {
+		subagentRegistry.Register(t)
+		if !limitPlanner {
+			sess.Registry.Register(t)
+		}
+		pluginToolNames = append(pluginToolNames, t.Name())
+	}
+
+	// Register inline plugin tools the same way.
+	for _, t := range inlineTools {
+		subagentRegistry.Register(t)
+		if !limitPlanner {
+			sess.Registry.Register(t)
+		}
+		pluginToolNames = append(pluginToolNames, t.name)
+	}
+
+	return sess, subagentRegistry, pluginToolNames
+}
+
+// registerSpawnTool registers the spawn tool the root orchestrator gets. Planner
+// mode forces subagents on, so spawn_subagent is available even when
+// --enable-subagents is off.
+func registerSpawnTool(sess *session.Session, enableSubagentsReq, limitPlanner, batchSpawnEnabled bool, spawnSingle tool.Tool, spawnMulti tool.Tool) {
+	if !(enableSubagentsReq || limitPlanner) {
+		return
+	}
+	if batchSpawnEnabled {
+		sess.Registry.Register(spawnMulti)
+	} else {
+		sess.Registry.Register(spawnSingle)
+	}
 }
 
 // runBootstrap runs startup work (MCP connections and LLM backend discovery)
