@@ -28,6 +28,8 @@ func newStatusBarModel(t *testing.T, root common.Orchestrator) Model {
 	t.Helper()
 	m := NewModel(root, nil, &config.Config{})
 	m.SetSize(120, 30)
+	m.GitBranch = ""
+	m.CWD = ""
 	return m
 }
 
