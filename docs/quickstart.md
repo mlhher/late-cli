@@ -420,6 +420,7 @@ For non-coding use (specifically with a custom system prompt), you may also want
 | `--save-subagent-histories` | Persist subagent conversation histories to disk |
 | `--max-async-subagents <n>` | Max subagents running at the same time (default: 1). Env: `LATE_MAX_ASYNC_SUBAGENTS` |
 | `--auto-switch-view-on-spawn` | Focus a newly spawned subagent's view automatically instead of pressing TAB (default: off; persist via `auto_switch_view_on_spawn` in `config.json`) |
+| `--limit-orchestrator-as-planner` | Limit the root orchestrator to planner-only tools (plan, todo, skills, `spawn_subagent`); subagents keep the full toolset (default: off) |
 | `--max-stream-retries <n>` | Max retries per LLM stream call with jittered exponential backoff (default: 10); `0` disables stream retrying. Env: `LATE_MAX_STREAM_RETRIES` |
 | `--loop-threshold <n>` | Warn, then stop, after this many identical tool-call turns in a row (default: 5); `0` disables. Env: `LATE_LOOP_THRESHOLD` |
 | `--ask-for-user-approval` | Require user approval for dangerous commands (default; overrides `config.json` `permission-mode`) |
