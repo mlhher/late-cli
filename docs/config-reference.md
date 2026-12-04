@@ -203,3 +203,93 @@ The `Config` struct also carries fields with the `json:"-"` tag (e.g.
 runtime state): they are never serialized and are **not** config.json keys —
 using them as one is a no-op here, and a fatal unknown-key error under the
 fork's strict parser.
+
+## Project trust gate
+
+This section is not a config.json reference: the trust gate is not a
+`config.json` key. It is documented here because it changes what Late loads
+at startup and lives in its own file in the same config directory.
+
+### The problem
+
+When Late is opened in a folder that contains a `.late` directory, that
+directory holds project-local extensions — plugins, skills, MCP servers, and
+approval allowlists. Loading them can execute arbitrary code from that
+repository. Historically this happened automatically and without warning:
+opening an untrusted checkout was enough to run whatever it shipped.
+
+### The gate
+
+On first opening a folder whose `.late` directory contains something
+actionable (`plugins/`, `skills/`, `mcp_config.json`,
+`allowed_commands.json`, or `allowed_tools.json`), Late now shows a
+full-screen security prompt **before** loading anything, offering:
+
+* **Load and trust** — loads the project extensions and remembers the folder
+  so it is never asked about again.
+* **Safe mode** — ignores every `.late` source for this run: no project
+  plugins, no project skills, no project MCP servers, no project-local
+  approval allowlists. No project code is evaluated, injected, or applied.
+* **Quit**.
+
+Safe mode is the default selection. While safe mode is active the status bar
+shows a `SAFE MODE` indicator for the whole session. Safe mode is
+deliberately **not** remembered, so a safe-mode folder asks again next time;
+use `--safe-mode` for repeatable or scripted use.
+
+### The trust store file
+
+Choosing "Load and trust" records the folder in
+`trusted_folders.json` inside the config directory. The directory resolves
+exactly as `config.json`'s does (the implementation reuses the same
+resolution):
+
+| Platform | Config directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/late` |
+| Linux | `~/.config/late` (honors `XDG_CONFIG_HOME`) |
+| Windows | `%APPDATA%\late` |
+
+The file looks like this:
+
+```json
+{
+  "version": 1,
+  "entries": [
+    { "path": "/home/u/code/proj", "added_at": "2025-01-01T12:00:00Z" }
+  ]
+}
+```
+
+Notes:
+
+* Paths are stored as canonical absolute paths with symlinks resolved, so
+  aliased paths (for example `/tmp` resolving to `/private/tmp` on macOS) map
+  to the same trusted folder.
+* The file is written atomically with `0600` permissions, and its directory
+  is `0700`.
+* Trust is scoped to the directory Late was launched from, not to a git
+  repository root, because all project-local lookups are working-directory
+  relative.
+
+### How to revoke
+
+There is no in-app revocation yet. To stop trusting a folder, remove its
+entry from `trusted_folders.json` (or delete the file).
+
+### Flags
+
+* `--safe-mode` — ignore every project-local `.late` source and never prompt.
+  Mutually exclusive with `--trust-folder`.
+* `--trust-folder` — mark the current folder as trusted, load `.late`
+  normally, never prompt. Mutually exclusive with `--safe-mode`.
+
+Non-interactive behaviour: when stdin is not a terminal and the folder is
+untrusted, Late does not prompt; it defaults to safe mode and prints a
+notice. This is a deliberate fail-closed default for CI and scripts.
+
+### Caveat: `late-podman`
+
+The `late-podman` shell launcher reads `.late/podman-image` and
+`.late/devcontainer*.json` outside of the Go process, so this gate does not
+cover it.

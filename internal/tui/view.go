@@ -756,18 +756,34 @@ func (m *Model) statusBarView() string {
 	}
 
 	// Branch or CWD (whisper-muted, unobtrusive context)
+	var contextPart string
 	if m.ShowCWD {
 		if m.GitBranch != "" {
-			branchPart := lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render("⎇ " + m.GitBranch)
-			leftItems = append(leftItems, branchPart)
+			contextPart = lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render("⎇ " + m.GitBranch)
 		} else if m.CWD != "" {
 			display := filepath.Base(m.CWD)
 			if display == "/" || display == "." {
 				display = m.CWD
 			}
-			repoPart := lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render(display)
-			leftItems = append(leftItems, repoPart)
+			contextPart = lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render(display)
 		}
+	}
+
+	// Safe mode banner: this run ignores every project-local `.late` source, so
+	// the bar says so for the whole session. It rides the shared chip surface
+	// (chipStyle's chipBgColor fill) with the warning token as foreground, and
+	// sits directly ahead of the branch/CWD segment, separated by one space.
+	// With safe mode off nothing is emitted, leaving the bar byte-identical.
+	if m.SafeMode {
+		safeChip := chipStyle.Copy().Foreground(warnBorderColor).Bold(true).Render("SAFE MODE")
+		if contextPart != "" {
+			contextPart = safeChip + " " + contextPart
+		} else {
+			contextPart = safeChip
+		}
+	}
+	if contextPart != "" {
+		leftItems = append(leftItems, contextPart)
 	}
 
 	leftSection := strings.Join(leftItems, "  ")

@@ -253,6 +253,13 @@ type Model struct {
 	ShowCWD      bool   // Whether to show current working directory in status bar
 	GitBranch    string // Current git branch name, if in a git repo
 
+	// SafeMode is true when this run ignores every project-local `.late`
+	// source: no project plugins, no project skills, no project MCP
+	// servers, and no project-local approval allowlists. The status bar
+	// advertises this for the whole session so the user always knows that
+	// code from the current folder is not being executed.
+	SafeMode bool
+
 	// ShowToolOutput expands the detail of every finished tool call (ctrl+r).
 	ShowToolOutput bool
 	// reportCache holds Markdown-rendered subagent reports, which are costly to
