@@ -59,8 +59,9 @@ func RunTrustGate(cwd string) (trust.Choice, error) {
 		return trust.ChoiceSafe, runErr
 	}
 	if m.choice == nil {
-		// Quitting the gate is NOT trust: leave choice nil and fail closed.
-		return trust.ChoiceSafe, nil
+		// Quit row, q, Esc or Ctrl+C: the user does not want to start the
+		// session at all, so the caller exits without loading anything.
+		return trust.ChoiceQuit, nil
 	}
 	return *m.choice, nil
 }
@@ -273,12 +274,13 @@ func (m *gateModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.wrap(), tea.Quit // Quit row: choice stays nil.
 			}
 		case "q", "esc", "ctrl+c":
-			// Quitting is not trust: choice stays nil, RunTrustGate fails closed.
+			// Quitting is not trust: choice stays nil, RunTrustGate reports
+			// ChoiceQuit and late exits without loading anything.
 			return m.wrap(), tea.Quit
-		case "up", "k", "tab":
+		case "up", "k", "shift+tab":
 			m.selected = max(0, m.selected-1)
 			return m.wrap(), nil
-		case "down", "j", "shift+tab":
+		case "down", "j", "tab":
 			m.selected = min(len(gateOptions)-1, m.selected+1)
 			return m.wrap(), nil
 		}

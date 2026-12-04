@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"late/internal/agent"
@@ -261,10 +262,15 @@ func main() {
 	trustDecision, trustNotice, trustErr := resolveProjectTrust(cwd, trustOptions{
 		safeMode:    *safeMode,
 		trustFolder: *trustFolder,
-		// Subcommands (`late session|worktree|plugin ...`) have no UI to
-		// prompt with, so they resolve non-interactively instead.
-		interactive: !isCLIInvocation(),
+		// `late plugin ...` has no UI to prompt with, so it resolves
+		// non-interactively instead.
+		interactive: !isPluginSubcommand(),
 	})
+
+	// "Quit" on the gate ends the run before anything is loaded.
+	if errors.Is(trustErr, errTrustGateQuit) {
+		return
+	}
 
 	// Degraded beats aborted: a trust decision that could not be reached
 	// (unreadable store, failed gate) proceeds in safe mode with a notice on

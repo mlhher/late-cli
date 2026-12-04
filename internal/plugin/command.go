@@ -5,7 +5,23 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+
+	"late/internal/trust"
 )
+
+// printMissingProjectDirError explains why a --project command has no
+// project plugins directory to work on. In an untrusted folder the directory
+// may well exist but is deliberately hidden by the trust gate, so telling the
+// user to create it would be wrong.
+func printMissingProjectDirError() {
+	if trust.ProjectLocalDisabled() {
+		fmt.Fprintln(os.Stderr, "Error: --project is unavailable because this folder is not trusted; project-local .late plugins are hidden")
+		fmt.Fprintln(os.Stderr, "Trust it first: open late interactively here and choose \"Load and trust\", or run late -trust-folder plugin ...")
+		return
+	}
+	fmt.Fprintln(os.Stderr, "Error: --project requires a .late/plugins/ directory in the current project")
+	fmt.Fprintln(os.Stderr, "Create it first: mkdir -p .late/plugins")
+}
 
 // HandlePluginCommand dispatches `late plugin <subcommand>` to the appropriate handler.
 // Returns true if the command was handled (caller should exit), false if the caller
@@ -181,8 +197,7 @@ func handlePluginList(pm *PluginManager) {
 func handlePluginInstall(pm *PluginManager, args []string) {
 	project, source := parseProjectFlag(args)
 	if project && !pm.HasProjectDir() {
-		fmt.Fprintln(os.Stderr, "Error: --project requires a .late/plugins/ directory in the current project")
-		fmt.Fprintln(os.Stderr, "Create it first: mkdir -p .late/plugins")
+		printMissingProjectDirError()
 		return
 	}
 	if source == "" {
@@ -264,8 +279,7 @@ func parseProjectFlag(args []string) (project bool, rest string) {
 func handlePluginRemove(pm *PluginManager, args []string) {
 	project, name := parseProjectFlag(args)
 	if project && !pm.HasProjectDir() {
-		fmt.Fprintln(os.Stderr, "Error: --project requires a .late/plugins/ directory in the current project")
-		fmt.Fprintln(os.Stderr, "Create it first: mkdir -p .late/plugins")
+		printMissingProjectDirError()
 		return
 	}
 	if name == "" {
@@ -307,8 +321,7 @@ func handlePluginRemove(pm *PluginManager, args []string) {
 func handlePluginLink(pm *PluginManager, args []string) {
 	project, path := parseProjectFlag(args)
 	if project && !pm.HasProjectDir() {
-		fmt.Fprintln(os.Stderr, "Error: --project requires a .late/plugins/ directory in the current project")
-		fmt.Fprintln(os.Stderr, "Create it first: mkdir -p .late/plugins")
+		printMissingProjectDirError()
 		return
 	}
 	if path == "" {

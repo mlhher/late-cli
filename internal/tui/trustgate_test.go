@@ -166,14 +166,14 @@ func TestGateModelSelectionMovement(t *testing.T) {
 		t.Fatalf("selected = %d, want clamp at 0", m.selected)
 	}
 
-	// j / Tab / shift+Tab also move.
+	// j / Tab move down, shift+Tab moves up.
 	step(gateTestKey('j'))
 	if m.selected != 1 {
 		t.Fatalf("after j selected = %d, want 1", m.selected)
 	}
 	step(gateTestKey(tea.KeyTab))
-	if m.selected != 0 {
-		t.Fatalf("after tab selected = %d, want 0", m.selected)
+	if m.selected != 2 {
+		t.Fatalf("after tab selected = %d, want 2", m.selected)
 	}
 	step(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}))
 	if m.selected != 1 {

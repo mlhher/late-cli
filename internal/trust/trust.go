@@ -100,6 +100,9 @@ const (
 	ChoiceAsk Choice = iota
 	ChoiceTrust
 	ChoiceSafe
+	// ChoiceQuit means the user declined to start the session at all;
+	// nothing may be loaded and the caller exits.
+	ChoiceQuit
 )
 
 // Entry is one allowlisted folder. Path is always a canonicalized absolute

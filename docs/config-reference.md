@@ -230,7 +230,7 @@ full-screen security prompt **before** loading anything, offering:
 * **Safe mode** — ignores every `.late` source for this run: no project
   plugins, no project skills, no project MCP servers, no project-local
   approval allowlists. No project code is evaluated, injected, or applied.
-* **Quit**.
+* **Quit** — exits Late without loading anything.
 
 Safe mode is the default selection. While safe mode is active the status bar
 shows a `SAFE MODE` indicator for the whole session. Safe mode is

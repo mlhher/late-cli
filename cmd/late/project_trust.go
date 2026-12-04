@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -19,8 +20,8 @@ import (
 // interactive is deliberately part of the options rather than something
 // resolveProjectTrust infers on its own from the process state, so the
 // decision stays a pure function of (cwd, opts) and can be exercised by tests
-// without a controlling terminal. main() derives it from isCLIInvocation()
-// (positional subcommands never have a UI) and resolveProjectTrust then
+// without a controlling terminal. main() derives it from isPluginSubcommand()
+// (`late plugin ...` never reaches the TUI) and resolveProjectTrust then
 // additionally verifies stdin is a terminal, because a subcommand launched
 // from a script can still inherit a tty.
 type trustOptions struct {
@@ -31,10 +32,14 @@ type trustOptions struct {
 	// `.late` normally and never prompt.
 	trustFolder bool
 	// interactive reports whether this run was started in a mode that has a
-	// terminal UI to ask the user with (false for `late session ...`,
-	// `late worktree ...` and `late plugin ...`).
+	// terminal UI to ask the user with (false for `late plugin ...`).
 	interactive bool
 }
+
+// errTrustGateQuit is returned by resolveProjectTrust when the user picked
+// "Quit" (or pressed q/Esc/Ctrl+C) on the trust gate. It is not a failure:
+// main() exits cleanly instead of starting the session.
+var errTrustGateQuit = errors.New("trust gate: user quit")
 
 // resolveProjectTrust decides, before anything under `.late` is touched,
 // whether this run may load project-local extensions, and returns that
@@ -128,11 +133,11 @@ func resolveProjectTrust(cwd string, opts trustOptions) (trust.Decision, string,
 		return trust.DecisionTrust, "", nil
 	}
 
-	// 6. Somebody has to decide. Subcommands have no UI, and neither does a
-	// run whose stdin is a pipe: both resolve to safe mode instead of
+	// 6. Somebody has to decide. `late plugin ...` has no UI, and neither
+	// does a run whose stdin is a pipe: both resolve to safe mode instead of
 	// blocking forever on a prompt nobody can answer.
 	if !isInteractiveTerminal(opts.interactive) {
-		if isCLIInvocation() {
+		if isPluginSubcommand() {
 			return trust.DecisionSafe, "project-local .late plugins, skills, MCP servers and allowlists are hidden because this folder is not trusted yet; open late interactively in this folder to choose", nil
 		}
 		return trust.DecisionSafe, "non-interactive stdin; defaulting to safe mode", nil
@@ -151,6 +156,9 @@ func resolveProjectTrust(cwd string, opts trustOptions) (trust.Decision, string,
 			return trust.DecisionTrust, fmt.Sprintf("could not remember this folder: %v", err), nil
 		}
 		return trust.DecisionTrust, "", nil
+	case trust.ChoiceQuit:
+		// Quit means quit: nothing is loaded and the session never starts.
+		return trust.DecisionSafe, "", errTrustGateQuit
 	default:
 		// ChoiceSafe and the zero ChoiceAsk both mean "don't load it": an
 		// unanswered or unrecognized answer must never mean "run it".
@@ -225,25 +233,18 @@ func isActionableProjectLocalEntry(path string, wantDir bool) bool {
 	return !fi.IsDir()
 }
 
-// isCLIInvocation reports whether this process was launched as one of late's
-// positional subcommands (`late session ...`, `late worktree ...`,
-// `late plugin ...`) rather than as an interactive TUI session. Subcommands
-// have no terminal UI available, so the trust gate cannot prompt them; they
-// resolve non-interactively instead.
+// isPluginSubcommand reports whether this process was launched as
+// `late plugin ...`, the only positional subcommand that is still running
+// when the trust gate is resolved and never reaches the TUI, so the gate
+// cannot prompt it; it resolves non-interactively instead.
 //
-// The predicate mirrors the dispatch in main() exactly — flag.NArg()/
-// flag.Arg(0) against the three subcommand names — so the gate can never
-// disagree with the code path main() actually takes.
-func isCLIInvocation() bool {
-	if flag.NArg() == 0 {
-		return false
-	}
-	switch flag.Arg(0) {
-	case "session", "worktree", "plugin":
-		return true
-	default:
-		return false
-	}
+// `late session ...` and `late worktree ...` are deliberately NOT matched:
+// their exiting forms (list, delete, create, ...) return before the gate
+// runs, and the forms that get this far (`late session load <id>`, a bare
+// `late worktree`) go on to start the interactive TUI, so they must be
+// prompted like a plain `late`.
+func isPluginSubcommand() bool {
+	return flag.NArg() > 0 && flag.Arg(0) == "plugin"
 }
 
 // validateTrustFlags rejects contradictory trust flags. -safe-mode says "run
