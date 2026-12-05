@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"late/internal/agent"
@@ -26,6 +27,7 @@ import (
 	"late/internal/plugin"
 	"late/internal/session"
 	"late/internal/tool"
+	"late/internal/trust"
 	"late/internal/tui"
 
 	"encoding/json"
@@ -123,6 +125,8 @@ func main() {
 	unsupervisedReq := flag.Bool("i-promise-i-have-backups-and-will-not-file-issues", false, "UNSUPPORTED: run every tool without user confirmation.")
 	flag.BoolVar(unsupervisedReq, "yolo", false, "Alias for -i-promise-i-have-backups-and-will-not-file-issues.")
 	askForUserApprovalReq := flag.Bool("ask-for-user-approval", false, askForUserApprovalUsage)
+	safeMode := flag.Bool("safe-mode", false, "ignore every project-local .late source (plugins, skills, MCP servers, allowlists); never prompt")
+	trustFolder := flag.Bool("trust-folder", false, "mark the current folder as trusted, load .late normally; never prompt")
 	enableImagesReq := flag.Bool("enable-images", false, "Force-enable image attachments even if the backend does not advertise vision support.")
 	continueReq := flag.Bool("continue", false, "Resume the most recently updated session, regardless of which project directory it was started in.")
 	continueProjectReq := flag.Bool("continue-project", false, "Resume the most recently updated session for the current project (git repo root of the working directory, or the working directory outside a repo); mutually exclusive with -continue.")
@@ -159,6 +163,14 @@ func main() {
 	// the session to resume, so asking for two is ambiguous (same rule and
 	// messaging style as the permission flags).
 	if err := validateContinueFlags(*continueReq, *continueProjectReq); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	// -safe-mode and -trust-folder are opposite answers to the same question,
+	// so asking for both is ambiguous (same rule and messaging as the pair above).
+	trustOpts := trustOptions{safeMode: *safeMode, trustFolder: *trustFolder}
+	if err := validateTrustFlags(trustOpts); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
@@ -237,18 +249,71 @@ func main() {
 	batchSpawnEnabled := enableSubagents && maxAsyncSubagents > 1 &&
 		appConfig != nil && appConfig.BatchSubagentsEnabled()
 
+	// Project-trust gate.
+	//
+	// This is the FIRST thing that happens once the working directory is
+	// known, and it must stay above every consumer of `.late`: the plugin
+	// subcommand block below (SetProjectDir/Discover), mcp.LoadMCPConfig,
+	// the main-path SetProjectDir/Discover and RegisterPluginSkills,
+	// executor.RegisterTools, pluginManager.CallOnSessionStartHooks (which
+	// EXECUTES project code) and the bootstrap goroutine's MCP connects.
+	// A repository's `.late` is executable content, so "which folders may
+	// run code from here?" has to be answered before any of them load.
+	cwd, _ := os.Getwd()
+
+	trustDecision, trustNotice, trustErr := resolveProjectTrust(cwd, trustOptions{
+		safeMode:    *safeMode,
+		trustFolder: *trustFolder,
+		// `late plugin ...` has no UI to prompt with, so it resolves
+		// non-interactively instead.
+		interactive: !isPluginSubcommand(),
+	})
+
+	// "Quit" on the gate ends the run before anything is loaded.
+	if errors.Is(trustErr, errTrustGateQuit) {
+		return
+	}
+
+	// Degraded beats aborted: a trust decision that could not be reached
+	// (unreadable store, failed gate) proceeds in safe mode with a notice on
+	// stderr rather than killing the run, so late stays usable.
+	safeModeActive := trustDecision == trust.DecisionSafe
+	if trustErr != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", trustErr)
+		fmt.Fprintf(os.Stderr, "Warning: project-local .late extensions are disabled for this run\n")
+		safeModeActive = true
+	}
+	// One switch, read by internal/mcp, internal/executor and
+	// internal/tool: it hides the project-local MCP config, skills and
+	// approval allowlists for the whole process.
+	trust.SetProjectLocalDisabled(safeModeActive)
+
+	// The notice explains an automatic or degraded outcome (safe mode without
+	// being asked, trust that could not be persisted, ...). The alt-screen
+	// program does not exist yet, so stderr is the only place it can go —
+	// and it goes there before any TUI paints over the screen.
+	if trustNotice != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", trustNotice)
+	}
+
+	projectPluginsDir := filepath.Join(cwd, common.LateProjectPluginsDir())
+
 	// Plugin command handler — dispatches before TUI startup
 	var pluginManager *plugin.PluginManager
-	cwd, _ := os.Getwd()
-	projectPluginsDir := filepath.Join(cwd, common.LateProjectPluginsDir())
 	if flag.NArg() > 0 && flag.Arg(0) == "plugin" {
 		pluginsDir, err := common.LatePluginsDir()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to get plugins directory: %v\n", err)
 		} else {
 			pm := plugin.NewPluginManager(pluginsDir)
-			if _, err := os.Stat(projectPluginsDir); err == nil {
-				pm.SetProjectDir(projectPluginsDir)
+			// Global plugins are always discovered; only the project-local
+			// directory is gated on trust. This single guard is what stops
+			// project plugins, their skills, hooks, inline tools, slash
+			// commands, themes and MCP servers all at once.
+			if !safeModeActive {
+				if _, err := os.Stat(projectPluginsDir); err == nil {
+					pm.SetProjectDir(projectPluginsDir)
+				}
 			}
 			if err := pm.Discover(); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to discover plugins: %v\n", err)
@@ -362,9 +427,12 @@ func main() {
 		pluginsDir, err := common.LatePluginsDir()
 		if err == nil {
 			pm := plugin.NewPluginManager(pluginsDir)
-			// Set project-local dir if it exists
-			if _, statErr := os.Stat(projectPluginsDir); statErr == nil {
-				pm.SetProjectDir(projectPluginsDir)
+			// Set the project-local dir only when this folder is trusted:
+			// see the trust gate above. Global plugins are unaffected.
+			if !safeModeActive {
+				if _, statErr := os.Stat(projectPluginsDir); statErr == nil {
+					pm.SetProjectDir(projectPluginsDir)
+				}
 			}
 			if err := pm.Discover(); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to discover plugins: %v\n", err)
@@ -656,6 +724,9 @@ func main() {
 	rootAgent := orchestrator.NewBaseOrchestrator(common.MainAgentID, sess, nil, 0)
 
 	model := tui.NewModel(rootAgent, renderer, appConfig)
+	// Advertise safe mode in the status bar for the whole session, so the
+	// user always knows project code from this folder is not being run.
+	model.SafeMode = safeModeActive
 	model.PluginToolRegistries = []*common.ToolRegistry{subagentRegistry}
 	if !*limitPlannerReq {
 		model.PluginToolRegistries = append(model.PluginToolRegistries, sess.Registry)

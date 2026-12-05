@@ -18,6 +18,7 @@ import (
 	"late/internal/session"
 	"late/internal/skill"
 	"late/internal/tool"
+	"late/internal/trust"
 )
 
 // --- Stream Accumulator ---
@@ -203,11 +204,23 @@ func RegisterTools(reg *tool.Registry, enabledTools map[string]bool, role ...str
 	}
 
 	// Register Skills
+	//
+	// The project-level `.late/skills` directory is only scanned when
+	// project-local loading is enabled (see trust.ProjectLocalDisabled):
+	// a project's skills contribute instructions straight into the model's
+	// context and register their `scripts/` as executable tools, so an
+	// untrusted folder must not have its skills discovered at all —
+	// "cloning a repo" and "executing it" have to stay different things.
+	// The user-level (global) skills directory is the user's own state and
+	// is always scanned; when the folder IS trusted the behaviour is
+	// unchanged, project skills included.
 	skillDirs := []string{}
 	if userSkillsDir, err := pathutil.LateSkillsDir(); err == nil {
 		skillDirs = append(skillDirs, userSkillsDir)
 	}
-	skillDirs = append(skillDirs, pathutil.LateProjectSkillsDir())
+	if !trust.ProjectLocalDisabled() {
+		skillDirs = append(skillDirs, pathutil.LateProjectSkillsDir())
+	}
 
 	skills, err := skill.DiscoverSkills(skillDirs)
 	if err == nil && len(skills) > 0 {
