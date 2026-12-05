@@ -81,8 +81,9 @@ func (t ScriptTool) CallString(args json.RawMessage) string {
 
 // ActivateSkillTool is a tool that "activates" a skill.
 type ActivateSkillTool struct {
-	Skills map[string]*skill.Skill
-	Reg    *common.ToolRegistry
+	Skills      map[string]*skill.Skill
+	Reg         *common.ToolRegistry
+	SubagentReg *common.ToolRegistry
 }
 
 func (t ActivateSkillTool) Name() string { return "activate_skill" }
@@ -143,6 +144,9 @@ func (t ActivateSkillTool) Execute(ctx context.Context, args json.RawMessage) (s
 					ScriptPath: scriptPath,
 				}
 				t.Reg.Register(st)
+				if t.SubagentReg != nil {
+					t.SubagentReg.Register(st)
+				}
 			}
 		}
 	}

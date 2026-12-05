@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"late/internal/client"
+	"late/internal/common"
 	"strings"
 	"testing"
 	"time"
@@ -363,5 +366,67 @@ func TestAutocompleteHeight_InvariantScreenHeight(t *testing.T) {
 	closedHeight := strings.Count(closedView.Content, "\n") + 1
 	if closedHeight != m.Height {
 		t.Errorf("expected closed view height = %d, got %d", m.Height, closedHeight)
+	}
+}
+
+// pluginChangeFakeTool is the minimal common.Tool shape needed to assert
+// registry membership after a PluginChangeMsg diff.
+type pluginChangeFakeTool struct {
+	name   string
+	output string
+}
+
+func (f pluginChangeFakeTool) Name() string        { return f.name }
+func (f pluginChangeFakeTool) Description() string { return "fake tool" }
+func (f pluginChangeFakeTool) Parameters() json.RawMessage {
+	return json.RawMessage(`{"type":"object"}`)
+}
+func (f pluginChangeFakeTool) Execute(_ context.Context, _ json.RawMessage) (string, error) {
+	return f.output, nil
+}
+func (f pluginChangeFakeTool) RequiresConfirmation(_ json.RawMessage) bool { return false }
+func (f pluginChangeFakeTool) CallString(_ json.RawMessage) string         { return "" }
+
+// TestPluginChangeMsgAppliesToAllPluginToolRegistries pins the handler's
+// contract: a plugin tool diff must be applied to EVERY registry in
+// m.PluginToolRegistries (the subagent registry and the root session
+// registry). A handler whose loop stopped after the first registry would
+// leave the other one still advertising the removed tool and missing the
+// added one, so both registries are asserted.
+func TestPluginChangeMsgAppliesToAllPluginToolRegistries(t *testing.T) {
+	orch := &mockOrchestrator{}
+	m := NewModel(orch, nil, nil)
+
+	// Two fresh registries stand in for the subagent and root session
+	// registries; both start advertising the same stale plugin tool.
+	regA := common.NewToolRegistry()
+	regB := common.NewToolRegistry()
+	stale := pluginChangeFakeTool{name: "old-plugin-tool"}
+	added := pluginChangeFakeTool{name: "new-plugin-tool", output: "added"}
+	for _, reg := range []*common.ToolRegistry{regA, regB} {
+		reg.Register(stale)
+	}
+	m.PluginToolRegistries = []*common.ToolRegistry{regA, regB}
+	m.ShowAutocomplete = true
+
+	m, _ = m.updateInternal(PluginChangeMsg{
+		RemovedTools: []string{"old-plugin-tool"},
+		AddedTools:   []common.Tool{added},
+	})
+
+	// Both registries must reflect the diff: stale tool gone, new tool
+	// present. If the handler's loop reached only one registry, the other
+	// would still hold the stale tool and lack the new one.
+	for i, reg := range []*common.ToolRegistry{regA, regB} {
+		which := fmt.Sprintf("registry[%d]", i)
+		if reg.Get("old-plugin-tool") != nil {
+			t.Errorf("%s: removed tool %q must be unregistered", which, "old-plugin-tool")
+		}
+		if reg.Get("new-plugin-tool") == nil {
+			t.Errorf("%s: added tool %q must be registered", which, "new-plugin-tool")
+		}
+	}
+	if m.ShowAutocomplete {
+		t.Errorf("PluginChangeMsg must dismiss autocomplete, got ShowAutocomplete=true")
 	}
 }

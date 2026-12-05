@@ -136,10 +136,11 @@ func (s *Session) AddAssistantMessageWithTools(content string, reasoning string,
 	})
 }
 
+// GetToolDefinitions returns the tools advertised to the model for the next
+// request: every registered tool.
 func (s *Session) GetToolDefinitions() []client.ToolDefinition {
 	var defs []client.ToolDefinition
 	for _, t := range s.Registry.All() {
-		// Skip bash tool if disabled is handled by registry being empty of it
 		defs = append(defs, client.ToolDefinition{
 			Type: "function",
 			Function: client.FunctionDefinition{
