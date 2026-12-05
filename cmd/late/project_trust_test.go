@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -345,6 +346,9 @@ func TestHasActionableProjectLocalEntries(t *testing.T) {
 					}
 				}
 				if err := os.Symlink(target, link); err != nil {
+					if runtime.GOOS == "windows" {
+						t.Skipf("symlinks unavailable (Windows needs Developer Mode or admin): %v", err)
+					}
 					t.Fatalf("creating the symlink: %v", err)
 				}
 			}

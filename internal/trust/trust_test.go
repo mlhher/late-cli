@@ -206,6 +206,9 @@ func TestCanonicalizeEquivalence(t *testing.T) {
 	realDir := t.TempDir()
 	linkDir := filepath.Join(t.TempDir(), "link-to-project")
 	if err := os.Symlink(realDir, linkDir); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable (Windows needs Developer Mode or admin): %v", err)
+		}
 		t.Fatalf("os.Symlink() error = %v", err)
 	}
 

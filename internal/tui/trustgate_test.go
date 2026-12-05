@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -208,6 +209,13 @@ func TestGateModelViewSmoke(t *testing.T) {
 }
 
 func TestBuildGateInventorySanitizes(t *testing.T) {
+	// Windows forbids control characters in file names and cannot create the
+	// hostile fixtures below (nor, without Developer Mode, the symlink), so
+	// the attack this test models does not exist there. sanitizeGateName
+	// itself is covered platform-independently by its own tests.
+	if runtime.GOOS == "windows" {
+		t.Skip("control-character file names cannot exist on Windows")
+	}
 	root := t.TempDir()
 	late := filepath.Join(root, trust.ProjectLocalDirName)
 	if err := os.Mkdir(late, 0o755); err != nil {

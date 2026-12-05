@@ -222,6 +222,28 @@ func writeProjectMCPConfig(t *testing.T, projectDir string) string {
 	return projectPath
 }
 
+// writeUserMCPConfig creates the user-level mcp_config.json at the path
+// findConfigPath actually consults. The path comes from
+// common.LateUserMCPConfigPath rather than XDG_CONFIG_HOME, because
+// os.UserConfigDir ignores XDG_CONFIG_HOME on macOS ($HOME/Library/...) and
+// Windows (%APPDATA%).
+func writeUserMCPConfig(t *testing.T) string {
+	t.Helper()
+
+	userPath, err := common.LateUserMCPConfigPath()
+	if err != nil {
+		t.Fatalf("failed to resolve user mcp_config.json path: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(userPath), 0700); err != nil {
+		t.Fatalf("failed to create user config dir: %v", err)
+	}
+	userContent := `{"mcpServers":{"user-level":{"command":"echo"}}}`
+	if err := os.WriteFile(userPath, []byte(userContent), 0600); err != nil {
+		t.Fatalf("failed to write user mcp_config.json: %v", err)
+	}
+	return userPath
+}
+
 // TestFindConfigPath_SkipsProjectConfigWhenDisabled verifies that a project
 // .late/mcp_config.json is ignored entirely in safe mode, falling through to
 // the user-level config.
@@ -234,15 +256,7 @@ func TestFindConfigPath_SkipsProjectConfigWhenDisabled(t *testing.T) {
 	projectPath := writeProjectMCPConfig(t, projectDir)
 
 	// Put a user-level config in place so the fallback has a winner.
-	userDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "late")
-	if err := os.MkdirAll(userDir, 0700); err != nil {
-		t.Fatalf("failed to create user config dir: %v", err)
-	}
-	userPath := filepath.Join(userDir, "mcp_config.json")
-	userContent := `{"mcpServers":{"user-level":{"command":"echo"}}}`
-	if err := os.WriteFile(userPath, []byte(userContent), 0600); err != nil {
-		t.Fatalf("failed to write user mcp_config.json: %v", err)
-	}
+	userPath := writeUserMCPConfig(t)
 
 	// The project config path is CWD-relative, so the temp dir must be the CWD.
 	t.Chdir(projectDir)
@@ -279,15 +293,7 @@ func TestFindConfigPath_ProjectConfigWinsWhenEnabled(t *testing.T) {
 	projectPath := writeProjectMCPConfig(t, projectDir)
 
 	// Also provide a user-level config to prove precedence, not absence.
-	userDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "late")
-	if err := os.MkdirAll(userDir, 0700); err != nil {
-		t.Fatalf("failed to create user config dir: %v", err)
-	}
-	userPath := filepath.Join(userDir, "mcp_config.json")
-	userContent := `{"mcpServers":{"user-level":{"command":"echo"}}}`
-	if err := os.WriteFile(userPath, []byte(userContent), 0600); err != nil {
-		t.Fatalf("failed to write user mcp_config.json: %v", err)
-	}
+	userPath := writeUserMCPConfig(t)
 
 	t.Chdir(projectDir)
 
