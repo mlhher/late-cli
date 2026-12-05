@@ -507,7 +507,7 @@ if [[ -d "$config_home/late" ]]; then
     run_args+=(--mount "type=bind,src=$config_home/late,target=/root/.config/late,ro=true")
 fi
 
-for variable in OPENAI_BASE_URL OPENAI_API_KEY OPENAI_MODEL LATE_SUBAGENT_BASE_URL LATE_SUBAGENT_API_KEY LATE_SUBAGENT_MODEL COLORTERM LANG LC_ALL; do
+for variable in OPENAI_BASE_URL OPENAI_API_KEY OPENAI_MODEL LATE_SUBAGENT_BASE_URL LATE_SUBAGENT_API_KEY LATE_SUBAGENT_MODEL COLORTERM LANG LC_ALL VTE_VERSION; do
     if [[ -v "$variable" ]]; then
         run_args+=(-e "$variable=${!variable}")
     fi
