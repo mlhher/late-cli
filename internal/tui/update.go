@@ -441,14 +441,12 @@ func (m Model) updateInternal(msg tea.Msg) (Model, tea.Cmd) {
 		// removed or disabled plugins stop advertising their tools, new or
 		// re-enabled plugins' tools become callable. Done here in the
 		// update loop so the registry map is only touched from one place.
-		if m.Root != nil {
-			if reg := m.Root.Registry(); reg != nil {
-				for _, name := range msg.RemovedTools {
-					reg.Unregister(name)
-				}
-				for _, t := range msg.AddedTools {
-					reg.Register(t)
-				}
+		for _, reg := range m.PluginToolRegistries {
+			for _, name := range msg.RemovedTools {
+				reg.Unregister(name)
+			}
+			for _, t := range msg.AddedTools {
+				reg.Register(t)
 			}
 		}
 		m.ShowAutocomplete = false

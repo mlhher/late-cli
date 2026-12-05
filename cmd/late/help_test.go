@@ -18,7 +18,7 @@ func newHelpTestFlagSet(t *testing.T) *flag.FlagSet {
 		"suppress-thinking-words", "save-subagent-histories", "enable-sqz", "auto-switch-view-on-spawn",
 		"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues", "yolo",
 		"enable-images",
-		"use-tools", "enable-bash", "enable-subagents",
+		"use-tools", "enable-bash", "enable-subagents", "limit-orchestrator-as-planner",
 	}
 	for _, name := range bools {
 		def := name == "use-tools" || name == "enable-bash" || name == "enable-subagents"

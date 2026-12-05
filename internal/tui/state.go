@@ -184,6 +184,11 @@ type Model struct {
 	Root    common.Orchestrator
 	Focused common.Orchestrator
 
+	// PluginToolRegistries receives the MCP/inline tool diff carried by
+	// PluginChangeMsg: the subagent tool registry always, plus the root
+	// session registry unless the orchestrator is planner-limited.
+	PluginToolRegistries []*common.ToolRegistry
+
 	// Per-Orchestrator states
 	AgentStates map[string]*AppState
 
