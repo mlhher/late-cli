@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: late-podman [--image IMAGE] [--exec COMMAND] [--rebuild] [-e VAR[=VAL]] [--] [LATE_ARGS...]
+Usage: late-podman [--image IMAGE] [--exec COMMAND] [--rebuild] [--nvidia] [-e VAR[=VAL]] [--] [LATE_ARGS...]
 
 Run Late in a rootless Podman container with the current directory mounted at
 /workspace. The image must be Linux, glibc-based, and contain bash plus the
@@ -14,6 +14,7 @@ Options:
   --exec COMMAND   Run a Bash command before Late (may be specified repeatedly)
   -e, --env VAR    Set or forward environment variable (may be specified repeatedly)
   --rebuild        Force rebuild of devcontainer image and re-run setup commands
+  --nvidia         Expose NVIDIA GPUs (requires the NVIDIA Container Toolkit with CDI)
   -h, --help       Show this help
 
 When no image is configured, an interactive prompt offers to save the selected
@@ -28,6 +29,7 @@ die() {
 
 image=""
 rebuild=false
+nvidia=false
 startup_command=""
 cli_env=()
 late_args=()
@@ -87,6 +89,10 @@ while (($#)); do
             ;;
         --rebuild)
             rebuild=true
+            shift
+            ;;
+        --nvidia)
+            nvidia=true
             shift
             ;;
         -h|--help)
@@ -453,6 +459,10 @@ run_args+=(
     -e TERM="${TERM:-xterm-256color}"
     -e LATE_TRUST_EPHEMERAL=1
 )
+
+if [[ "$nvidia" == true ]]; then
+    run_args+=(--device nvidia.com/gpu=all)
+fi
 
 for mount_spec in "${devcontainer_mounts[@]}"; do
     run_args+=(--mount "$mount_spec")
