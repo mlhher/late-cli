@@ -231,6 +231,45 @@ func TestResolveProjectTrust_TrustFolderPersists(t *testing.T) {
 	}
 }
 
+// TestResolveProjectTrust_EphemeralTrustFolder covers late-podman's mode:
+// -trust-folder with ephemeral trusts this run silently and never writes the
+// store, and ephemeral alone grants nothing.
+func TestResolveProjectTrust_EphemeralTrustFolder(t *testing.T) {
+	sandboxTrustEnv(t)
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeProjectLocal(t, dir, "plugins/", true)
+
+	storePath, err := trust.StorePath()
+	if err != nil {
+		t.Fatalf("trust.StorePath(): %v", err)
+	}
+
+	decision, notice, err := resolveProjectTrust(dir, trustOptions{trustFolder: true, ephemeral: true, interactive: false})
+	if err != nil {
+		t.Fatalf("resolveProjectTrust(): %v", err)
+	}
+	if decision != trust.DecisionTrust {
+		t.Errorf("resolveProjectTrust() decision = %s, want %s", decision, trust.DecisionTrust)
+	}
+	if notice != "" {
+		t.Errorf("resolveProjectTrust() notice = %q, want it empty for ephemeral trust", notice)
+	}
+	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+		t.Errorf("trust store at %s exists (stat err %v), want ephemeral trust to write nothing", storePath, err)
+	}
+
+	// Without -trust-folder the variable must not trust anything.
+	decision, _, err = resolveProjectTrust(dir, trustOptions{ephemeral: true, interactive: false})
+	if err != nil {
+		t.Fatalf("resolveProjectTrust(ephemeral only): %v", err)
+	}
+	if decision != trust.DecisionSafe {
+		t.Errorf("resolveProjectTrust(ephemeral only) decision = %s, want %s", decision, trust.DecisionSafe)
+	}
+}
+
 // TestResolveProjectTrust_TrustFolderUnpersistedStillTrusted covers the
 // degraded -trust-folder path: when the store cannot be written the run still
 // proceeds trusted (the user asked for it) but says so, instead of pretending

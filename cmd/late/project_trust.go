@@ -31,6 +31,11 @@ type trustOptions struct {
 	// trustFolder is -trust-folder: record the folder as trusted, load
 	// `.late` normally and never prompt.
 	trustFolder bool
+	// ephemeral makes -trust-folder trust this run only, without writing
+	// the trust store (set by late-podman, whose config mount is read-only).
+	// It has no effect without trustFolder, so it can never grant trust on
+	// its own.
+	ephemeral bool
 	// interactive reports whether this run was started in a mode that has a
 	// terminal UI to ask the user with (false for `late plugin ...`).
 	interactive bool
@@ -89,6 +94,11 @@ func resolveProjectTrust(cwd string, opts trustOptions) (trust.Decision, string,
 
 	// 1. -trust-folder: the user has told us the answer outright.
 	if opts.trustFolder {
+		if opts.ephemeral {
+			// Trust this run only; the config is read-only by design here,
+			// so not saving is the expected outcome, not a degraded one.
+			return trust.DecisionTrust, "", nil
+		}
 		if err := trust.Trust(storePath, cwd); err != nil {
 			// Trust the folder for THIS run — the user asked for it — but say
 			// plainly that the choice will have to be made again next time.

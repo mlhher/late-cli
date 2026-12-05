@@ -264,6 +264,9 @@ func main() {
 	trustDecision, trustNotice, trustErr := resolveProjectTrust(cwd, trustOptions{
 		safeMode:    *safeMode,
 		trustFolder: *trustFolder,
+		// LATE_TRUST_EPHEMERAL=1 (set by late-podman) keeps -trust-folder
+		// from writing the trust store; it does nothing on its own.
+		ephemeral: os.Getenv("LATE_TRUST_EPHEMERAL") == "1",
 		// `late plugin ...` has no UI to prompt with, so it resolves
 		// non-interactively instead.
 		interactive: !isPluginSubcommand(),

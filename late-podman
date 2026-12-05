@@ -451,6 +451,7 @@ run_args+=(
     --volume "late-podman-cache-${clean_name}:/root/.cache"
     --entrypoint bash
     -e TERM="${TERM:-xterm-256color}"
+    -e LATE_TRUST_EPHEMERAL=1
 )
 
 for mount_spec in "${devcontainer_mounts[@]}"; do
