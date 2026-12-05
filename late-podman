@@ -537,6 +537,11 @@ if [[ -n "$per_run_cmd" ]]; then
     eval "$per_run_cmd"
 fi
 
-exec /usr/local/bin/late --i-promise-i-have-backups-and-will-not-file-issues "$@"'
+trust_arg=--trust-folder
+for a in "$@"; do
+    case "$a" in -safe-mode*|--safe-mode*) trust_arg="" ;; esac
+done
+
+exec /usr/local/bin/late --i-promise-i-have-backups-and-will-not-file-issues ${trust_arg:+"$trust_arg"} "$@"'
 
 exec podman "${run_args[@]}" "$image" -c "$container_script" late-podman "$git_setup" "$post_create_cmd" "$post_create_hash" "$per_run_command" "${late_args[@]}"
