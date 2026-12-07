@@ -350,6 +350,39 @@ func TestValidateSuppressThinkingWords(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			// Regression for #167: agent_models-only setups leave the
+			// default subagent model unset, but no subagent uses it.
+			name:                  "flag enabled with every subagent routed to the orchestrator model ignores unset default",
+			suppressThinkingWords: true,
+			orchestratorModel:     "model-a",
+			subagentModel:         "",
+			appConfig:             allSubagentsRoutedConfig("model-a"),
+			wantErr:               false,
+		},
+		{
+			name:                  "flag enabled with every subagent routed to another model fails",
+			suppressThinkingWords: true,
+			orchestratorModel:     "model-a",
+			subagentModel:         "",
+			appConfig:             allSubagentsRoutedConfig("model-b"),
+			wantErr:               true,
+		},
+		{
+			name:                  "flag enabled with an unrouted subagent still checks the default model",
+			suppressThinkingWords: true,
+			orchestratorModel:     "model-a",
+			subagentModel:         "",
+			appConfig: &appconfig.Config{
+				Models: []appconfig.ModelSetting{
+					{ID: "coder-model", Model: "model-a"},
+				},
+				AgentModels: map[string]string{
+					"coder": "coder-model",
+				},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -357,6 +390,43 @@ func TestValidateSuppressThinkingWords(t *testing.T) {
 			err := validateSuppressThinkingWords(tt.suppressThinkingWords, tt.orchestratorModel, tt.subagentModel, tt.appConfig)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("validateSuppressThinkingWords() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// allSubagentsRoutedConfig routes the orchestrator and every embedded
+// subagent through agent_models to model, as in an agent_models-only setup.
+func allSubagentsRoutedConfig(model string) *appconfig.Config {
+	cfg := &appconfig.Config{
+		Models:      []appconfig.ModelSetting{{ID: "routed", Model: model}},
+		AgentModels: map[string]string{"orchestrator": "routed"},
+	}
+	for _, sub := range assets.GetSubagents() {
+		cfg.AgentModels[sub.Name] = "routed"
+	}
+	return cfg
+}
+
+func TestRoutedSubagentGetsSubagentBias(t *testing.T) {
+	tests := []struct {
+		name                  string
+		routedModel           string
+		defaultSubagentModel  string
+		orchestratorModel     string
+		suppressThinkingWords bool
+		want                  bool
+	}{
+		{"matches default subagent model", "model-a", "model-a", "model-b", false, true},
+		{"differs from default subagent model without suppression", "model-a", "", "model-a", false, false},
+		{"agent_models-only setup with suppression gets the bias", "model-a", "", "model-a", true, true},
+		{"different model with suppression gets no bias", "model-c", "", "model-a", true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := routedSubagentGetsSubagentBias(tt.routedModel, tt.defaultSubagentModel, tt.orchestratorModel, tt.suppressThinkingWords)
+			if got != tt.want {
+				t.Errorf("routedSubagentGetsSubagentBias() = %v, want %v", got, tt.want)
 			}
 		})
 	}

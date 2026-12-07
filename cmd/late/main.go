@@ -965,7 +965,7 @@ func main() {
 		if appConfig != nil {
 			if setting, ok := appConfig.GetModelForAgent(agentType); ok {
 				var biasForSubagent map[string]int
-				if setting.Model == resolvedSubagentConfig.Model {
+				if routedSubagentGetsSubagentBias(setting.Model, resolvedSubagentConfig.Model, resolvedClientConfig.Model, *suppressThinkingWordsReq) {
 					biasForSubagent = subagentClient.LogitBias()
 				}
 				currentSubagentClient = client.NewClient(client.Config{
@@ -1072,17 +1072,39 @@ func validateSuppressThinkingWords(suppressThinkingWords bool, orchestratorModel
 	if !suppressThinkingWords {
 		return nil
 	}
-	if orchestratorModel != subagentModel {
-		return fmt.Errorf("orchestrator and subagents use different models (%q vs %q)", orchestratorModel, subagentModel)
-	}
-	if appConfig != nil {
-		for _, sub := range assets.GetSubagents() {
-			if setting, ok := appConfig.GetModelForAgent(sub.Name); ok && setting.Model != orchestratorModel {
+	// A subagent routed through agent_models runs its own entry's model;
+	// only the ones without an entry fall back to the default subagent
+	// model (subagentModel). Checking subagentModel unconditionally would
+	// reject agent_models-only setups, where it is unset but never used.
+	usesDefaultSubagentModel := false
+	for _, sub := range assets.GetSubagents() {
+		if setting, ok := appConfig.GetModelForAgent(sub.Name); ok {
+			if setting.Model != orchestratorModel {
 				return fmt.Errorf("subagent %q uses a different model (%q vs %q)", sub.Name, setting.Model, orchestratorModel)
 			}
+			continue
 		}
+		usesDefaultSubagentModel = true
+	}
+	if usesDefaultSubagentModel && orchestratorModel != subagentModel {
+		return fmt.Errorf("orchestrator and subagents use different models (%q vs %q)", orchestratorModel, subagentModel)
 	}
 	return nil
+}
+
+// routedSubagentGetsSubagentBias reports whether a subagent routed through
+// agent_models to routedModel inherits the subagent client's logit bias.
+// That bias is built for the default subagent model; with
+// --suppress-thinking-words it also carries the thinking-word bias,
+// tokenized for the orchestrator's model, and validateSuppressThinkingWords
+// guarantees every routed subagent runs that model. Matching only against
+// the default subagent model would drop the bias in agent_models-only
+// setups, where that model is unset.
+func routedSubagentGetsSubagentBias(routedModel, defaultSubagentModel, orchestratorModel string, suppressThinkingWords bool) bool {
+	if routedModel == defaultSubagentModel {
+		return true
+	}
+	return suppressThinkingWords && routedModel == orchestratorModel
 }
 
 // buildMiddlewares assembles the tool-call middleware chain for rootAgent and subagents.
