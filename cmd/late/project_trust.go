@@ -151,7 +151,7 @@ func resolveProjectTrust(cwd string, opts trustOptions) (trust.Decision, string,
 	// blocking forever on a prompt nobody can answer.
 	if !isInteractiveTerminal(opts.interactive) {
 		if isPluginSubcommand() {
-			return trust.DecisionSafe, "project-local .late plugins, skills, MCP servers and allowlists are hidden because this folder is not trusted yet; open late interactively in this folder to choose", nil
+			return trust.DecisionSafe, "project-local .late plugins, skills, subagents, MCP servers and allowlists are hidden because this folder is not trusted yet; open late interactively in this folder to choose", nil
 		}
 		return trust.DecisionSafe, "non-interactive stdin; defaulting to safe mode", nil
 	}
@@ -197,6 +197,7 @@ func isInteractiveTerminal(optsInteractive bool) bool {
 //
 //   - a `plugins` subdirectory,
 //   - a `skills` subdirectory,
+//   - a `subagents` subdirectory,
 //   - an `mcp_config.json` file,
 //   - an `allowed_commands.json` file,
 //   - an `allowed_tools.json` file.
@@ -211,7 +212,7 @@ func isInteractiveTerminal(optsInteractive bool) bool {
 // only holds a build cache or a container image marker must not interrupt the
 // user with a security question.
 func hasActionableProjectLocalEntries(lateDir string) bool {
-	for _, name := range []string{"plugins", "skills"} {
+	for _, name := range []string{"plugins", "skills", "subagents"} {
 		if isActionableProjectLocalEntry(filepath.Join(lateDir, name), true) {
 			return true
 		}

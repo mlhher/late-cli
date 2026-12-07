@@ -82,7 +82,8 @@ func LateProjectSubagentsDir() string {
 }
 
 // LateProjectRootDir returns the name of the project-local `.late`
-// directory. It is always resolved relative to the process working
-// directory — this codebase has no project-root walk, so every
-// `.late` lookup is CWD-relative.
+// directory. It is resolved relative to the process working directory,
+// and every `.late` lookup is CWD-relative with one exception: project
+// subagents also read `<git repo root>/.late/subagents`, but only when
+// that repo root is itself a trusted folder (see internal/subagent).
 func LateProjectRootDir() string { return ".late" }

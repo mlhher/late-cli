@@ -427,3 +427,74 @@ func TestDiscoverDefaultProjectSubagentsFollowTrustGate(t *testing.T) {
 		t.Errorf("project subagent must be loaded when project-local loading is enabled")
 	}
 }
+
+// TestDiscoverDefaultRepoRootSubagentsRequireRootTrust pins that, started in
+// a subfolder, the git repo root's subagents load only when the repo root
+// itself is a trusted folder (trust is per folder, and the startup gate only
+// asked about the current one); otherwise they are skipped with a warning.
+func TestDiscoverDefaultRepoRootSubagentsRequireRootTrust(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+	t.Cleanup(func() { trust.SetProjectLocalDisabled(false) })
+	trust.SetProjectLocalDisabled(false)
+
+	repoDir := t.TempDir()
+	cmd := exec.Command("git", "init")
+	cmd.Dir = repoDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v\n%s", err, out)
+	}
+	rootSubagents := filepath.Join(repoDir, ".late", "subagents")
+	if err := os.MkdirAll(rootSubagents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(rootSubagents, "root-agent.md"), TemplateMarkdown("root-agent"))
+
+	subDir := filepath.Join(repoDir, "nested", "pkg")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("subfolder with untrusted root skips root subagents and warns", func(t *testing.T) {
+		reg, warnings := DiscoverDefault(subDir, nil, nil)
+		if _, ok := reg.Get("root-agent"); ok {
+			t.Errorf("root subagent must not load while the repo root is untrusted")
+		}
+		found := false
+		for _, w := range warnings {
+			if strings.Contains(w.Message, "is not a trusted folder") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected a warning naming the untrusted repo root, got %+v", warnings)
+		}
+	})
+
+	t.Run("started at the root, its subagents load (covered by the startup gate)", func(t *testing.T) {
+		reg, _ := DiscoverDefault(repoDir, nil, nil)
+		if _, ok := reg.Get("root-agent"); !ok {
+			t.Errorf("root subagent must load when started at the repo root")
+		}
+	})
+
+	t.Run("subfolder with trusted root loads root subagents", func(t *testing.T) {
+		storePath, err := trust.StorePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := trust.Trust(storePath, repoDir); err != nil {
+			t.Fatal(err)
+		}
+		reg, warnings := DiscoverDefault(subDir, nil, nil)
+		if _, ok := reg.Get("root-agent"); !ok {
+			t.Errorf("root subagent must load once the repo root is trusted; warnings: %+v", warnings)
+		}
+	})
+}

@@ -299,7 +299,9 @@ func DiscoverDefault(cwd string, knownModelRefs, knownTools map[string]bool) (*R
 	// the user's own state and are always loaded.
 	var projectDirs []string
 	if !trust.ProjectLocalDisabled() {
-		projectDirs = ResolveProjectSubagentsDirs(cwd)
+		var trustWarnings []LoadWarning
+		projectDirs, trustWarnings = trustedProjectSubagentsDirs(cwd)
+		initWarnings = append(initWarnings, trustWarnings...)
 	}
 
 	reg, warnings := Load(LoadOptions{
@@ -329,4 +331,75 @@ func cloneSpec(s Spec) Spec {
 		s.DisallowedTools = disCopy
 	}
 	return s
+}
+
+// trustedProjectSubagentsDirs resolves the project subagent directories and
+// keeps only those whose owning folder is trusted. The current folder's
+// directory is covered by the startup trust gate, which is only passed when
+// project-local loading is enabled. The git repo root's directory, when it
+// differs from the current folder, was never shown in that gate (trust is
+// per folder), so it is loaded only if the repo root itself is on the
+// trusted-folders allowlist; otherwise it is skipped with a warning naming
+// the folder to trust. Errors reading the allowlist fail closed.
+func trustedProjectSubagentsDirs(cwd string) ([]string, []LoadWarning) {
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
+	}
+	cwdDir := filepath.Join(cwd, ".late", "subagents")
+	if abs, err := filepath.Abs(cwdDir); err == nil {
+		cwdDir = filepath.Clean(abs)
+	}
+
+	var dirs []string
+	var warnings []LoadWarning
+	for _, dir := range ResolveProjectSubagentsDirs(cwd) {
+		if sameDir(dir, cwdDir) {
+			dirs = append(dirs, dir)
+			continue
+		}
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			// Nothing the repo root could contribute.
+			continue
+		}
+		root := filepath.Dir(filepath.Dir(dir))
+		trusted, err := repoRootTrusted(root)
+		if err != nil {
+			warnings = append(warnings, LoadWarning{
+				Path:    dir,
+				Message: fmt.Sprintf("skipped: could not check whether repo root %s is trusted: %v", root, err),
+			})
+			continue
+		}
+		if !trusted {
+			warnings = append(warnings, LoadWarning{
+				Path:    dir,
+				Message: fmt.Sprintf("skipped: repo root %s is not a trusted folder; run late there once and trust it to use its subagents", root),
+			})
+			continue
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs, warnings
+}
+
+// sameDir reports whether a and b name the same directory, by spelling or,
+// when both exist, by identity (symlinked spellings).
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
+}
+
+// repoRootTrusted reports whether root is on the trusted-folders allowlist.
+func repoRootTrusted(root string) (bool, error) {
+	storePath, err := trust.StorePath()
+	if err != nil {
+		return false, err
+	}
+	return trust.IsTrusted(storePath, root)
 }
