@@ -243,6 +243,12 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to load app config: %v\n", err)
 	}
+	// Resolved before the project-trust gate so its screen gets the same VTE
+	// workaround as the main TUI.
+	vteCompat, vteErr := appconfig.ResolveVTECompat(appConfig, *vteCompatReq, os.LookupEnv)
+	if vteErr != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", vteErr)
+	}
 	maxAsyncSubagents := appconfig.ResolveMaxAsyncSubagents(appConfig, *maxAsyncSubagentsReq)
 	// spawn_subagents replaces spawn_subagent when more than one subagent may run at once.
 	enableSubagents := *enableSubagentsReq || *limitPlannerReq
@@ -270,6 +276,7 @@ func main() {
 		// `late plugin ...` has no UI to prompt with, so it resolves
 		// non-interactively instead.
 		interactive: !isPluginSubcommand(),
+		vteCompat:   vteCompat,
 	})
 
 	// "Quit" on the gate ends the run before anything is loaded.
@@ -823,10 +830,6 @@ func main() {
 		model.SubagentInfo = resolvedSubagentConfig.Model
 	}
 	model.ShowCWD = *showCWDReq
-	vteCompat, vteErr := appconfig.ResolveVTECompat(appConfig, *vteCompatReq, os.LookupEnv)
-	if vteErr != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v\n", vteErr)
-	}
 	model.VTECompat = vteCompat
 	model.AutoSwitchViewOnSpawn = autoSwitchViewOnSpawn
 	// Set ShowTodoPane BEFORE the SetSize calls below: SetSize -> updateLayout

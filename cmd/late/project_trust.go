@@ -39,6 +39,9 @@ type trustOptions struct {
 	// interactive reports whether this run was started in a mode that has a
 	// terminal UI to ask the user with (false for `late plugin ...`).
 	interactive bool
+	// vteCompat applies the VTE screen workaround to the trust gate, as
+	// resolved for the main TUI (--vte-compat / LATE_VTE_COMPAT / config).
+	vteCompat bool
 }
 
 // errTrustGateQuit is returned by resolveProjectTrust when the user picked
@@ -154,7 +157,7 @@ func resolveProjectTrust(cwd string, opts trustOptions) (trust.Decision, string,
 	}
 
 	// 7. Ask, on a full-screen gate that has not loaded anything yet.
-	choice, err := tui.RunTrustGate(cwd)
+	choice, err := tui.RunTrustGate(cwd, opts.vteCompat)
 	if err != nil {
 		// A gate that could not run is not an approval. Propagate the error
 		// with no decision so the caller can degrade loudly.

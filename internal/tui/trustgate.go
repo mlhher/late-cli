@@ -40,8 +40,9 @@ const (
 // RunTrustGate shows a full-screen security prompt and blocks until the user
 // chooses. It must only ever be called before any content under the project's
 // `.late` directory is read, and it must never be called when stdin is not a
-// terminal.
-func RunTrustGate(cwd string) (trust.Choice, error) {
+// terminal. vteCompat applies the same VTE screen workaround as the main TUI
+// (see Model.VTECompat).
+func RunTrustGate(cwd string, vteCompat bool) (trust.Choice, error) {
 	abs, err := filepath.Abs(cwd)
 	if err != nil {
 		abs = filepath.Clean(cwd)
@@ -52,6 +53,7 @@ func RunTrustGate(cwd string) (trust.Choice, error) {
 	m := &gateModel{
 		cwd:       abs,
 		inventory: buildGateInventory(abs),
+		vteCompat: vteCompat,
 	}
 
 	prog := &gateProgram{m: m}
@@ -77,7 +79,13 @@ func (g *gateProgram) Init() tea.Cmd { return g.m.Init() }
 func (g *gateProgram) Update(msg tea.Msg) (tea.Model, tea.Cmd) { return g.m.Update(msg) }
 
 func (g *gateProgram) View() tea.View {
-	v := tea.NewView(g.m.View())
+	content := g.m.View()
+	if g.m.vteCompat {
+		// Same final pass as Model.View: without it VTE terminals paint
+		// their profile background after every style reset.
+		content = sanitizeVTE(content, g.m.width, cellWidth{grapheme: g.m.graphemeWidth})
+	}
+	v := tea.NewView(content)
 	v.AltScreen = true
 	v.BackgroundColor = appBgColor
 	return v
@@ -236,6 +244,12 @@ type gateModel struct {
 	selected  int
 	choice    *trust.Choice // nil until the user decides; nil on quit
 	inventory []gateInvEntry
+	// vteCompat enables the VTE screen workaround (sanitizeVTE).
+	vteCompat bool
+	// graphemeWidth mirrors the renderer's width method, exactly like
+	// Model.graphemeWidth, so sanitizeVTE pads and clips rows the way the
+	// renderer measures them.
+	graphemeWidth bool
 }
 
 func (m *gateModel) Init() tea.Cmd { return nil }
@@ -253,6 +267,12 @@ func (m *gateModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		return m.wrap(), nil
+	case tea.ModeReportMsg:
+		// Follow the renderer's switch to grapheme widths (see Model.Update).
+		if msg.Mode == ansi.ModeUnicodeCore {
+			m.graphemeWidth = msg.Value == ansi.ModeReset || msg.Value == ansi.ModeSet || msg.Value == ansi.ModePermanentlySet
+		}
 		return m.wrap(), nil
 	case tea.KeyReleaseMsg:
 		// Releases carry no action here (same reasoning as update.go).

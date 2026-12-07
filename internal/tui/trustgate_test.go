@@ -208,6 +208,55 @@ func TestGateModelViewSmoke(t *testing.T) {
 	}
 }
 
+// TestGateProgramViewVTECompat checks that the gate gets the main TUI's VTE
+// workaround: with vteCompat every row starts with the app background and is
+// padded to the full screen width, and without it the view is left as is.
+func TestGateProgramViewVTECompat(t *testing.T) {
+	const w, h = 80, 24
+	newGate := func(vteCompat bool) *gateProgram {
+		return &gateProgram{m: &gateModel{
+			cwd:       "/srv/late-demo",
+			width:     w,
+			height:    h,
+			inventory: []gateInvEntry{{Name: "plugins/", Note: "(directory)"}},
+			vteCompat: vteCompat,
+		}}
+	}
+
+	on := newGate(true)
+	got := on.View().Content
+	if want := sanitizeVTE(on.m.View(), w, cellWidth{}); got != want {
+		t.Errorf("vteCompat view is not the sanitizeVTE pass of the gate view")
+	}
+	for i, line := range strings.Split(got, "\n") {
+		if !strings.HasPrefix(line, appBgAnsi) {
+			t.Errorf("row %d does not start with the app background: %q", i, line)
+		}
+		if lw := ansi.StringWidthWc(line); lw != w {
+			t.Errorf("row %d is %d cells wide, want %d", i, lw, w)
+		}
+	}
+
+	off := newGate(false)
+	if got := off.View().Content; got != off.m.View() {
+		t.Errorf("view without vteCompat was altered")
+	}
+}
+
+// TestGateModelFollowsUnicodeMode checks that the gate tracks the renderer's
+// width method from the mode 2027 report, like Model.Update.
+func TestGateModelFollowsUnicodeMode(t *testing.T) {
+	m := &gateModel{cwd: "/srv/demo"}
+	model, _ := m.Update(tea.ModeReportMsg{Mode: ansi.ModeUnicodeCore, Value: ansi.ModeSet})
+	if got, _ := gateModelFrom(t, model); !got.graphemeWidth {
+		t.Errorf("graphemeWidth = false after mode 2027 set, want true")
+	}
+	model, _ = m.Update(tea.ModeReportMsg{Mode: ansi.ModeUnicodeCore, Value: ansi.ModeNotRecognized})
+	if got, _ := gateModelFrom(t, model); got.graphemeWidth {
+		t.Errorf("graphemeWidth = true after mode 2027 not recognized, want false")
+	}
+}
+
 func TestBuildGateInventorySanitizes(t *testing.T) {
 	// Windows forbids control characters in file names and cannot create the
 	// hostile fixtures below (nor, without Developer Mode, the symlink), so
