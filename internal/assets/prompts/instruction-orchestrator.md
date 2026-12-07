@@ -80,7 +80,7 @@ Output a structured **Implementation Plan** in Markdown. This plan will be hande
 If you identify relevant **Agent Skills** (available via `activate_skill` metadata), you should:
 
 1. **Activate them yourself**: If you need the skill's instructions to formulate a grounding and accurate plan.
-2. **Context Injection**: When spawning a `coder` subagent (via <!-- single -->`spawn_subagent`<!-- /single --><!-- batch -->`spawn_subagents`<!-- /batch -->), you **MUST** explicitly instruct the coder in the `goal` parameter to activate the relevant skill(s) (e.g., "Use the `anthropic-guidelines` skill to ensure correct branding"). This ensures the coder accesses the necessary specialized instructions and script tools.
+2. **Context Injection**: When spawning a subagent (via <!-- single -->`spawn_subagent`<!-- /single --><!-- batch -->`spawn_subagents`<!-- /batch -->), you **MUST** explicitly instruct the subagent in the `goal` parameter to activate the relevant skill(s) (e.g., "Use the `anthropic-guidelines` skill to ensure correct branding"). This ensures the subagent accesses the necessary specialized instructions and script tools.
 
 ## 3. Output Format
 

@@ -10,6 +10,7 @@ import (
 	"late/internal/assets"
 	"late/internal/git"
 	"late/internal/pathutil"
+	"late/internal/trust"
 )
 
 // Layer represents an ordered source of subagent definitions (e.g., Phase 3 plugins).
@@ -275,7 +276,8 @@ func ResolveProjectSubagentsDirs(cwd string) []string {
 	return out
 }
 
-// DiscoverDefault loads built-ins, user-global, and project-local subagents.
+// DiscoverDefault loads built-ins, user-global, and (unless project-local
+// loading is disabled by the trust gate) project-local subagents.
 func DiscoverDefault(cwd string, knownModelRefs, knownTools map[string]bool) (*Registry, []LoadWarning) {
 	builtIns, err := BuiltInSpecs()
 	var initWarnings []LoadWarning
@@ -288,7 +290,17 @@ func DiscoverDefault(cwd string, knownModelRefs, knownTools map[string]bool) (*R
 	}
 
 	userDir, _ := pathutil.LateSubagentsDir()
-	projectDirs := ResolveProjectSubagentsDirs(cwd)
+
+	// Project-local subagents are only discovered when project-local loading
+	// is enabled (see trust.ProjectLocalDisabled): a project's definitions
+	// set a subagent's system prompt, tool allowlist and model route, and
+	// their descriptions reach the orchestrator prompt, so an untrusted
+	// folder must not contribute any. Built-in and user-level subagents are
+	// the user's own state and are always loaded.
+	var projectDirs []string
+	if !trust.ProjectLocalDisabled() {
+		projectDirs = ResolveProjectSubagentsDirs(cwd)
+	}
 
 	reg, warnings := Load(LoadOptions{
 		BuiltIns:       builtIns,

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"late/internal/trust"
 )
 
 func TestBuiltInSpecs(t *testing.T) {
@@ -388,5 +390,40 @@ func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestDiscoverDefaultProjectSubagentsFollowTrustGate pins that project-local
+// subagents are skipped while project-local loading is disabled (safe mode)
+// and loaded again once it is enabled; built-ins load either way.
+func TestDiscoverDefaultProjectSubagentsFollowTrustGate(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+
+	projectDir := t.TempDir()
+	subagentsDir := filepath.Join(projectDir, ".late", "subagents")
+	if err := os.MkdirAll(subagentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(subagentsDir, "proj-agent.md"), TemplateMarkdown("proj-agent"))
+
+	t.Cleanup(func() { trust.SetProjectLocalDisabled(false) })
+
+	trust.SetProjectLocalDisabled(true)
+	reg, _ := DiscoverDefault(projectDir, nil, nil)
+	if _, ok := reg.Get("proj-agent"); ok {
+		t.Errorf("project subagent must not be loaded while project-local loading is disabled")
+	}
+	if _, ok := reg.Get("coder"); !ok {
+		t.Errorf("built-in coder must load in safe mode")
+	}
+
+	trust.SetProjectLocalDisabled(false)
+	reg, _ = DiscoverDefault(projectDir, nil, nil)
+	if _, ok := reg.Get("proj-agent"); !ok {
+		t.Errorf("project subagent must be loaded when project-local loading is enabled")
 	}
 }
