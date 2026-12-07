@@ -1,6 +1,6 @@
 # Late Quickstart Guide
 
-[English](quickstart.md) | [简体中文](quickstart.zh-CN.md)
+[English](quickstart.md) | [简体中文](quickstart.zh-CN.md) | [日本語](quickstart.ja.md)
 
 Get from install to your first autonomous coding task in a couple of minutes.
 
@@ -149,6 +149,7 @@ The essentials:
 | `Tab`               | Switch between the orchestrator and active subagents |
 | `Ctrl+O`            | Attach a file                                        |
 | `Ctrl+R` / click    | Expand or collapse tool output (all / one call)      |
+| double-click a message | Open its actions: copy, copy code block, rewind   |
 | `Esc` / `Ctrl+G`    | Stop the currently running agent                     |
 | `/model`            | Change orchestrator or worker models                 |
 | `/rewind`           | Rewind to an earlier point in the conversation       |
@@ -161,6 +162,8 @@ Type `/` at any time to open the command picker (`Tab` fills in the highlighted 
 When Late creates subagents, each appears in its own tab while it works and disappears after completing its task.
 
 Every finished tool call shows its outcome on the same row: `✓ +3 -1` for an edit, `✗ exit 1 · FAIL` for a failing command, `⊘ denied` for a call you refused. Click a row (or press `Ctrl+R` for all of them) to see the detail behind it: the diff of an edit, the output of a command, or a subagent's full report. Subagent tabs close when the subagent finishes, but its report stays reachable this way in the orchestrator's transcript.
+
+Double-click any message to open its actions over a dimmed screen. **Copy** puts the full message on the clipboard as Markdown. **Copy code block** appears when you clicked inside a code block and copies just that block. **Rewind to here** (on your own prompts) removes that prompt and everything after it, and puts the prompt back in the input so you can edit and resend it, just like `/rewind`. Hover or use `↑`/`↓` to choose, click or `Enter` to run, `Esc` or a click outside to close.
 
 ---
 
@@ -186,6 +189,14 @@ Every finished tool call shows its outcome on the same row: `✓ +3 -1` for an e
 * Set `"show-todo-pane": true` in `config.json` to start with it open, or `false` to keep it closed and never open it by itself.
 * Terminals narrower than 85 columns keep it closed; if you widen the window later, a pane still waiting to open does so.
 * Click inside the pane (or press `Ctrl+T`) to focus it for scrolling; a focused pane is highlighted and marked `[focused · esc to unfocus]`. `Esc` or a click anywhere outside releases focus, and so does the first printable key you type, which still lands in the input, so the pane never swallows your typing.
+
+---
+
+## Terminal Display
+
+**Windows:** If text looks garbled, overlaps, or leaves bits of old lines behind, update Windows Terminal. Versions older than 1.22 use an outdated console layer (ConPTY) that draws Late's screen incorrectly; updating to 1.22 or newer fixes it ([#162](https://github.com/mlhher/late-cli/issues/162)).
+
+**VTE terminals (Ptyxis, GNOME Terminal, etc.):** These terminals can paint parts of Late's screen in their own background color instead of Late's. Late detects them and corrects this automatically. If detection fails, for example over SSH, start Late with `--vte-compat on`.
 
 ---
 
@@ -240,7 +251,7 @@ Your current workspace is mounted read-write at `/workspace`. Late keeps its own
 
 > **Note:** `late-podman` requires Linux with Podman installed. Includes additional SELinux support. Works out of the box with Silverblue and Universal Blue images.
 
-> **Note:** Devcontainer configurations may declare additional mounts. Late respects those when constructing the sandbox.
+> **Note:** Devcontainer configurations may declare additional mounts. Late respects those when constructing the container.
 
 ---
 
@@ -409,10 +420,11 @@ For non-coding use (specifically with a custom system prompt), you may also want
 | `--save-subagent-histories` | Persist subagent conversation histories to disk |
 | `--max-async-subagents <n>` | Max subagents running at the same time (default: 1). Env: `LATE_MAX_ASYNC_SUBAGENTS` |
 | `--auto-switch-view-on-spawn` | Focus a newly spawned subagent's view automatically instead of pressing TAB (default: off; persist via `auto_switch_view_on_spawn` in `config.json`) |
+| `--limit-orchestrator-as-planner` | Limit the root orchestrator to planner-only tools (plan, todo, skills, `spawn_subagent`); subagents keep the full toolset (default: off) |
 | `--max-stream-retries <n>` | Max retries per LLM stream call with jittered exponential backoff (default: 10); `0` disables stream retrying. Env: `LATE_MAX_STREAM_RETRIES` |
 | `--loop-threshold <n>` | Warn, then stop, after this many identical tool-call turns in a row (default: 5); `0` disables. Env: `LATE_LOOP_THRESHOLD` |
 | `--ask-for-user-approval` | Require user approval for dangerous commands (default; overrides `config.json` `permission-mode`) |
-| `--i-promise-i-have-backups-and-will-not-file-issues` | Run every tool without user confirmation (overrides `config.json` `permission-mode`) |
+| `--i-promise-i-have-backups-and-will-not-file-issues`, `--yolo` | Run every tool without user confirmation (overrides `config.json` `permission-mode`) |
 
-The two permission flags above are mutually exclusive: pass at most one of `--ask-for-user-approval` or `--i-promise-i-have-backups-and-will-not-file-issues`.
+The two permission flags above are mutually exclusive: pass at most one of `--ask-for-user-approval` or `--i-promise-i-have-backups-and-will-not-file-issues` (alias `--yolo`).
 

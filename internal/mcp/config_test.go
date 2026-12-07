@@ -2,7 +2,11 @@ package mcp
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
+
+	"late/internal/common"
+	"late/internal/trust"
 )
 
 // ---------------------------------------------------------------------------
@@ -179,5 +183,135 @@ func TestExpandServerEnvVars_MultipleVarsInOneField(t *testing.T) {
 	expected := "auth-admin-secret"
 	if server.Command != expected {
 		t.Errorf("expected %q, got %q", expected, server.Command)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// findConfigPath (project-local trust gating)
+// ---------------------------------------------------------------------------
+
+// sandboxMCPEnv points HOME/XDG_CONFIG_HOME/APPDATA at throwaway directories
+// so findConfigPath never consults the developer's real config directory.
+func sandboxMCPEnv(t *testing.T) {
+	t.Helper()
+
+	home := t.TempDir()
+	configDir := filepath.Join(t.TempDir(), "config")
+
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+}
+
+// writeProjectMCPConfig creates a .late/mcp_config.json under the given
+// project directory so the project-level lookup has something to find.
+func writeProjectMCPConfig(t *testing.T, projectDir string) string {
+	t.Helper()
+
+	lateDir := filepath.Join(projectDir, ".late")
+	if err := os.MkdirAll(lateDir, 0700); err != nil {
+		t.Fatalf("failed to create project .late dir: %v", err)
+	}
+
+	projectPath := filepath.Join(lateDir, "mcp_config.json")
+	content := `{"mcpServers":{"project-local":{"command":"echo"}}}`
+	if err := os.WriteFile(projectPath, []byte(content), 0600); err != nil {
+		t.Fatalf("failed to write project mcp_config.json: %v", err)
+	}
+	return projectPath
+}
+
+// writeUserMCPConfig creates the user-level mcp_config.json at the path
+// findConfigPath actually consults. The path comes from
+// common.LateUserMCPConfigPath rather than XDG_CONFIG_HOME, because
+// os.UserConfigDir ignores XDG_CONFIG_HOME on macOS ($HOME/Library/...) and
+// Windows (%APPDATA%).
+func writeUserMCPConfig(t *testing.T) string {
+	t.Helper()
+
+	userPath, err := common.LateUserMCPConfigPath()
+	if err != nil {
+		t.Fatalf("failed to resolve user mcp_config.json path: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(userPath), 0700); err != nil {
+		t.Fatalf("failed to create user config dir: %v", err)
+	}
+	userContent := `{"mcpServers":{"user-level":{"command":"echo"}}}`
+	if err := os.WriteFile(userPath, []byte(userContent), 0600); err != nil {
+		t.Fatalf("failed to write user mcp_config.json: %v", err)
+	}
+	return userPath
+}
+
+// TestFindConfigPath_SkipsProjectConfigWhenDisabled verifies that a project
+// .late/mcp_config.json is ignored entirely in safe mode, falling through to
+// the user-level config.
+func TestFindConfigPath_SkipsProjectConfigWhenDisabled(t *testing.T) {
+	sandboxMCPEnv(t)
+	t.Cleanup(func() { trust.SetProjectLocalDisabled(false) })
+	trust.SetProjectLocalDisabled(true)
+
+	projectDir := t.TempDir()
+	projectPath := writeProjectMCPConfig(t, projectDir)
+
+	// Put a user-level config in place so the fallback has a winner.
+	userPath := writeUserMCPConfig(t)
+
+	// The project config path is CWD-relative, so the temp dir must be the CWD.
+	t.Chdir(projectDir)
+
+	got, err := findConfigPath()
+	if err != nil {
+		t.Fatalf("findConfigPath returned unexpected error: %v", err)
+	}
+	if got != userPath {
+		t.Errorf("expected user-level config %q in safe mode, got %q (project config %q must be skipped)", userPath, got, projectPath)
+	}
+
+	// The chosen file must be the user one, not the project one.
+	cfg, err := loadConfigFromFile(got)
+	if err != nil {
+		t.Fatalf("failed to load resolved config: %v", err)
+	}
+	if _, ok := cfg.McpServers["project-local"]; ok {
+		t.Errorf("project-local MCP server leaked into the resolved config: %v", cfg.McpServers)
+	}
+	if _, ok := cfg.McpServers["user-level"]; !ok {
+		t.Errorf("expected user-level MCP server in resolved config, got %v", cfg.McpServers)
+	}
+}
+
+// TestFindConfigPath_ProjectConfigWinsWhenEnabled pins the pre-existing
+// precedence: with project-local loading enabled the project config wins.
+func TestFindConfigPath_ProjectConfigWinsWhenEnabled(t *testing.T) {
+	sandboxMCPEnv(t)
+	t.Cleanup(func() { trust.SetProjectLocalDisabled(false) })
+	trust.SetProjectLocalDisabled(false)
+
+	projectDir := t.TempDir()
+	projectPath := writeProjectMCPConfig(t, projectDir)
+
+	// Also provide a user-level config to prove precedence, not absence.
+	userPath := writeUserMCPConfig(t)
+
+	t.Chdir(projectDir)
+
+	got, err := findConfigPath()
+	if err != nil {
+		t.Fatalf("findConfigPath returned unexpected error: %v", err)
+	}
+	// The project config is resolved relative to CWD, so the winner is the
+	// relative ".late/mcp_config.json" spelling, not an absolute path.
+	if want := common.LateProjectMCPConfigPath(); got != want {
+		t.Errorf("expected project-level config %q to win, got %q", want, got)
+	}
+	if got == userPath {
+		t.Errorf("user-level config should not win while project-local loading is enabled")
+	}
+
+	// Sanity-check that the winner really is the file we planted.
+	if _, err := os.Stat(projectPath); err != nil {
+		t.Fatalf("project config missing at %q: %v", projectPath, err)
 	}
 }

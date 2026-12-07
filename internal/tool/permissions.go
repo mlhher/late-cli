@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"late/internal/common"
 	"late/internal/pathutil"
+	"late/internal/trust"
 	"os"
 	"path/filepath"
 	"strings"
@@ -320,6 +321,39 @@ func getFilePath(localPath string, fileName string, global bool) string {
 	return localPath
 }
 
+// projectAllowlistEnabled reports whether the repository-local approval
+// allowlists (.late/allowed_commands.json and .late/allowed_tools.json) may be
+// READ to DECIDE whether an approval prompt should be suppressed.
+//
+// The security rationale: those two files live inside the very repository
+// being evaluated, and an entry in them suppresses the interactive approval
+// prompt for every future matching tool call. Honouring them while the folder
+// is untrusted would let a repository pre-authorise its own commands before
+// the user has ever seen it — the repo would grant itself the "always allow"
+// answer to a question that only exists to protect the user, and the trust
+// gate would be silently defeated on first `late` in that directory.
+//
+// So when project-local loading is disabled (see trust.ProjectLocalDisabled)
+// the local files are treated exactly as if they did not exist: the gated
+// public loaders below come back empty and only the global
+// (~/.config/late/...) allowlists apply.
+//
+// The distinction that matters: the gate applies to reads that DECIDE whether
+// an approval prompt is suppressed. It does NOT apply to reads that exist only
+// to preserve a file while a Save* writer rewrites it — those go through the
+// unexported loadAllowedCommandsRaw / loadAllowedToolsRaw helpers. Gating
+// those too would make approving one project command silently destroy every
+// previously recorded local entry (data loss), which is not a trust
+// violation; the entries stay inert either way because the decision reads are
+// gated.
+//
+// Callers must consult this at the read site rather than by mutating
+// getFilePath's result, so "disabled" can never be confused with "some other
+// path".
+func projectAllowlistEnabled() bool {
+	return !trust.ProjectLocalDisabled()
+}
+
 func loadPersistedCommandsFile(path string) (persistedCommandsFile, error) {
 	file := persistedCommandsFile{Entries: make(map[string]persistedCommandEntry)}
 	if path == "" {
@@ -363,8 +397,27 @@ func loadPersistedToolsFile(path string) (persistedToolsFile, error) {
 }
 
 // LoadAllowedCommands loads allowed commands from either local or global allow-list.
+//
+// The local (project) allow-list is skipped entirely when project-local loading
+// is disabled; see projectAllowlistEnabled for why. Writers that only need to
+// preserve an existing file while rewriting it must call
+// loadAllowedCommandsRaw instead — the gate suppresses approval decisions, not
+// file preservation.
 func LoadAllowedCommands(global bool) (map[string]map[string]bool, error) {
+	if !global && !projectAllowlistEnabled() {
+		return make(map[string]map[string]bool), nil
+	}
+	return loadAllowedCommandsRaw(global)
+}
+
+// loadAllowedCommandsRaw performs the ungated read of the allowlist. It is
+// intentionally NOT subject to the projectAllowlistEnabled gate: the Save*
+// writers use it to seed the file they are about to rewrite so that
+// previously-recorded entries are preserved even in safe mode. It must never
+// be used to decide whether an approval prompt may be suppressed.
+func loadAllowedCommandsRaw(global bool) (map[string]map[string]bool, error) {
 	allowed := make(map[string]map[string]bool)
+
 	path := getFilePath(localAllowedCommandsFile, commandsFileName, global)
 	if path == "" {
 		return allowed, nil
@@ -428,7 +481,8 @@ func LoadAllAllowedCommands() (map[string]map[string]bool, error) {
 		}
 	}
 
-	// Load local and override/merge
+	// Load local and override/merge. No-op when project-local loading is
+	// disabled, so the global entries above are returned unchanged.
 	local, err := LoadAllowedCommands(false)
 	if err == nil {
 		for cmd, flags := range local {
@@ -472,7 +526,10 @@ func SaveAllowedCommand(command string, global bool) error {
 		return err
 	}
 
-	allowed, err := LoadAllowedCommands(global)
+	// Ungated read: this seed exists only to preserve previously-persisted
+	// entries while the file is rewritten, not to gate approvals — see
+	// projectAllowlistEnabled.
+	allowed, err := loadAllowedCommandsRaw(global)
 	if err != nil {
 		return err
 	}
@@ -532,8 +589,24 @@ func SaveAllowedCommand(command string, global bool) error {
 }
 
 // LoadAllowedTools loads the list of tools that are always allowed (local or global).
+//
+// The local (project) allow-list is skipped entirely when project-local loading
+// is disabled; see projectAllowlistEnabled for why. Writers that only need to
+// preserve an existing file while rewriting it must call
+// loadAllowedToolsRaw instead — the gate suppresses approval decisions, not
+// file preservation.
 func LoadAllowedTools(global bool) (map[string]bool, error) {
+	if !global && !projectAllowlistEnabled() {
+		return make(map[string]bool), nil
+	}
+	return loadAllowedToolsRaw(global)
+}
+
+// loadAllowedToolsRaw performs the ungated read of the tool allowlist. See
+// loadAllowedCommandsRaw for why this is deliberately not gated.
+func loadAllowedToolsRaw(global bool) (map[string]bool, error) {
 	allowed := make(map[string]bool)
+
 	path := getFilePath(localAllowedToolsFile, toolsFileName, global)
 	if path == "" {
 		return allowed, nil
@@ -588,6 +661,8 @@ func LoadAllAllowedTools() (map[string]bool, error) {
 		}
 	}
 
+	// No-op when project-local loading is disabled, so the global entries
+	// above are returned unchanged.
 	local, err := LoadAllowedTools(false)
 	if err == nil {
 		for t := range local {
@@ -613,7 +688,10 @@ func SaveAllowedTool(name string, global bool) error {
 		return err
 	}
 
-	allowed, err := LoadAllowedTools(global)
+	// Ungated read: this seed exists only to preserve previously-persisted
+	// entries while the file is rewritten, not to gate approvals — see
+	// projectAllowlistEnabled.
+	allowed, err := loadAllowedToolsRaw(global)
 	if err != nil {
 		return err
 	}

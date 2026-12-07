@@ -104,6 +104,7 @@ func NewModel(root common.Orchestrator, renderer *glamour.TermRenderer, cfg *con
 		ShowInfoBar:         cfg.InfoBarEnabled(),
 		turn:                &turnTimer{},
 		ShowTimestamps:      cfg != nil && cfg.ShowTimestamps,
+		VTECompat:           true,
 	}
 
 	fp := filepicker.New()

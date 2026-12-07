@@ -80,3 +80,9 @@ func LateSubagentsDir() (string, error) {
 func LateProjectSubagentsDir() string {
 	return filepath.Join(".late", "subagents")
 }
+
+// LateProjectRootDir returns the name of the project-local `.late`
+// directory. It is always resolved relative to the process working
+// directory — this codebase has no project-root walk, so every
+// `.late` lookup is CWD-relative.
+func LateProjectRootDir() string { return ".late" }

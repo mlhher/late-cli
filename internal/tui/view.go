@@ -107,10 +107,34 @@ func (m Model) buildScreen() tea.View {
 		content += "\n" + infoStr
 	}
 
-	v := tea.NewView(sanitizeVTE(content, m.Width))
+	// Safety net: whatever text reached the screen without going through
+	// narrowClusters (input, status bar, previews) is rewritten here, and
+	// every row is measured, padded and clipped the way the renderer
+	// measures it, so no row can wrap or come up short. See cellwidth.go.
+	cw := m.cellWidth()
+	if m.narrowText() {
+		content = narrowClusters(content)
+	}
+
+	menuOpen := m.MessageMenu != nil && m.transcriptInteractive()
+	if menuOpen {
+		content = m.renderMessageMenu(content)
+	}
+
+	if m.VTECompat {
+		content = sanitizeVTE(content, m.Width, cw)
+	} else {
+		content = clipLines(content, m.Width, cw)
+	}
+
+	v := tea.NewView(content)
 	v.AltScreen = true
 	v.BackgroundColor = appBgColor
 	v.MouseMode = tea.MouseModeCellMotion
+	if menuOpen {
+		// Report plain motion only while the overlay is up, for hover.
+		v.MouseMode = tea.MouseModeAllMotion
+	}
 	return v
 }
 
@@ -118,7 +142,7 @@ const appBgAnsi = "\x1b[48;2;11;12;14m"
 
 // sanitizeVTE ensures all character cells and line-end paddings across the
 // visible screen strictly maintain appBgColor in VTE-based terminals.
-func sanitizeVTE(s string, screenWidth int) string {
+func sanitizeVTE(s string, screenWidth int, cw cellWidth) string {
 	if s == "" || screenWidth <= 0 {
 		return s
 	}
@@ -137,13 +161,36 @@ func sanitizeVTE(s string, screenWidth int) string {
 	// preventing it from issuing unstyled \x1b[K (EraseLineRight) into VTE.
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
-		w := lipgloss.Width(line)
-		if w < screenWidth {
+		w := cw.of(line)
+		if w > screenWidth {
+			line = clipLine(line, screenWidth, cw)
+		} else if w < screenWidth {
 			line = line + appBgAnsi + strings.Repeat(" ", screenWidth-w)
 		}
 		lines[i] = appBgAnsi + line
 	}
 	return strings.Join(lines, "\n")
+}
+
+// clipLines cuts every line of s that is wider than screenWidth. A line that
+// overflows makes the terminal wrap it, and every row below shifts down
+// until the next full repaint.
+func clipLines(s string, screenWidth int, cw cellWidth) string {
+	if s == "" || screenWidth <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if cw.of(line) > screenWidth {
+			lines[i] = clipLine(line, screenWidth, cw)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// clipLine cuts line to width cells, closing any style left open by the cut.
+func clipLine(line string, width int, cw cellWidth) string {
+	return cw.truncate(line, width) + "\x1b[m"
 }
 
 func (m *Model) inputView() string {
@@ -709,18 +756,34 @@ func (m *Model) statusBarView() string {
 	}
 
 	// Branch or CWD (whisper-muted, unobtrusive context)
+	var contextPart string
 	if m.ShowCWD {
 		if m.GitBranch != "" {
-			branchPart := lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render("⎇ " + m.GitBranch)
-			leftItems = append(leftItems, branchPart)
+			contextPart = lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render("⎇ " + m.GitBranch)
 		} else if m.CWD != "" {
 			display := filepath.Base(m.CWD)
 			if display == "/" || display == "." {
 				display = m.CWD
 			}
-			repoPart := lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render(display)
-			leftItems = append(leftItems, repoPart)
+			contextPart = lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor).Render(display)
 		}
+	}
+
+	// Safe mode banner: this run ignores every project-local `.late` source, so
+	// the bar says so for the whole session. It rides the shared chip surface
+	// (chipStyle's chipBgColor fill) with the warning token as foreground, and
+	// sits directly ahead of the branch/CWD segment, separated by one space.
+	// With safe mode off nothing is emitted, leaving the bar byte-identical.
+	if m.SafeMode {
+		safeChip := chipStyle.Copy().Foreground(warnBorderColor).Bold(true).Render("SAFE MODE")
+		if contextPart != "" {
+			contextPart = safeChip + " " + contextPart
+		} else {
+			contextPart = safeChip
+		}
+	}
+	if contextPart != "" {
+		leftItems = append(leftItems, contextPart)
 	}
 
 	leftSection := strings.Join(leftItems, "  ")
@@ -966,6 +1029,7 @@ func (m *Model) updateViewport() {
   **ctrl+x**          Clear attached files
   **ctrl+r**          Expand / collapse all tool output
   **click**           Click a tool call to expand or collapse it
+  **double-click**    Double-click a message for Copy / Copy code block / Rewind
   **ctrl+g** / **esc** Interrupt / stop active agent
 
 ### Slash Commands
@@ -2043,7 +2107,18 @@ func (m Model) todoItems() []common.TodoItem {
 	if m.Root != nil {
 		if reg := m.Root.Registry(); reg != nil {
 			if provider, ok := reg.Get("list_todos").(common.TodoProvider); ok {
-				return provider.GetTodos()
+				todos := provider.GetTodos()
+				if !m.narrowText() {
+					return todos
+				}
+				// A copy: the pane lays out its own wrapping and border, so
+				// its text is narrowed before layout (see cellwidth.go).
+				display := make([]common.TodoItem, len(todos))
+				for i, td := range todos {
+					td.Text = narrowClusters(td.Text)
+					display[i] = td
+				}
+				return display
 			}
 		}
 	}

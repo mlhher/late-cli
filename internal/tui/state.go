@@ -204,6 +204,11 @@ type Model struct {
 	Root    common.Orchestrator
 	Focused common.Orchestrator
 
+	// PluginToolRegistries receives the MCP/inline tool diff carried by
+	// PluginChangeMsg: the subagent tool registry always, plus the root
+	// session registry unless the orchestrator is planner-limited.
+	PluginToolRegistries []*common.ToolRegistry
+
 	// Per-Orchestrator states
 	AgentStates map[string]*AppState
 
@@ -243,10 +248,23 @@ type Model struct {
 	// prefixed with its [HH:MM:SS] render of the recorded receive time.
 	ShowTimestamps bool
 
-	// Double-click copy & Toast tracking
-	LastClickX      int
-	LastClickY      int
-	LastClickTime   int64
+	// VTECompat applies sanitizeVTE to every frame: the workaround for VTE
+	// terminals painting their profile background after style resets.
+	// Resolved from --vte-compat / LATE_VTE_COMPAT / config vte-compat in
+	// cmd/late; NewModel defaults it on.
+	VTECompat bool
+
+	// graphemeWidth mirrors the renderer's width method: true once the
+	// terminal confirmed Unicode mode 2027 (bubbletea then measures by
+	// grapheme cluster, like lipgloss), false while it measures by wcwidth,
+	// its default. See cellwidth.go.
+	graphemeWidth bool
+
+	// Message popup (double-click a transcript message) & Toast tracking
+	MessageMenu     *messageMenu
+	lastClickX      int
+	lastClickY      int
+	lastClickAt     int64 // unix ms of the last left click, 0 after a double click
 	ToastMessage    string
 	ToastExpireTime int64
 	ToastWarning    bool
@@ -265,6 +283,13 @@ type Model struct {
 	SubagentEntries []SubagentEntry
 	SubagentIndex   int
 	SubagentDetail  bool
+
+	// SafeMode is true when this run ignores every project-local `.late`
+	// source: no project plugins, no project skills, no project MCP
+	// servers, and no project-local approval allowlists. The status bar
+	// advertises this for the whole session so the user always knows that
+	// code from the current folder is not being executed.
+	SafeMode bool
 
 	// ShowToolOutput expands the detail of every finished tool call (ctrl+r).
 	ShowToolOutput bool

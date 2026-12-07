@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 const DefaultOpenAIBaseURL = "http://localhost:9931"
@@ -151,6 +152,13 @@ type Config struct {
 	// /timestamps slash command, which persists the new value back to
 	// config.json.
 	ShowTimestamps bool `json:"show-timestamps,omitempty"`
+
+	// VTECompat controls the screen workaround for VTE terminals (GNOME
+	// Terminal, Ptyxis, Tilix, Terminator), which otherwise paint their own
+	// profile background into cells after a style reset. One of
+	// VTECompatAuto (unset; on only when $VTE_VERSION is set), VTECompatOn
+	// or VTECompatOff. Resolved by ResolveVTECompat.
+	VTECompat string `json:"vte-compat,omitempty"`
 
 	// Degraded is set by LoadConfig when config.json exists but could not
 	// be read or parsed: the returned config is a fallback default, not
@@ -392,6 +400,45 @@ func ResolveAutoSwitchViewOnSpawn(cfg *Config, cliExplicit bool, cliValue bool) 
 		return cliValue
 	}
 	return cfg != nil && cfg.AutoSwitchViewOnSpawn
+}
+
+// VTECompat values.
+const (
+	VTECompatAuto = "auto"
+	VTECompatOn   = "on"
+	VTECompatOff  = "off"
+)
+
+// ResolveVTECompat reports whether the VTE screen workaround is enabled.
+// Precedence: CLI flag (non-empty) > LATE_VTE_COMPAT env > config vte-compat
+// > auto. Auto enables it only when VTE_VERSION is set, which every VTE-based
+// terminal exports. An invalid value is reported as an error and resolution
+// falls back to auto, so a typo never stops Late from starting.
+func ResolveVTECompat(cfg *Config, cliValue string, lookup EnvLookup) (bool, error) {
+	mode, source := VTECompatAuto, ""
+	switch {
+	case cliValue != "":
+		mode, source = cliValue, "--vte-compat"
+	default:
+		if v, ok := nonEmptyEnv(lookup, "LATE_VTE_COMPAT"); ok {
+			mode, source = v, "LATE_VTE_COMPAT"
+		} else if cfg != nil && cfg.VTECompat != "" {
+			mode, source = cfg.VTECompat, "config vte-compat"
+		}
+	}
+
+	var err error
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case VTECompatOn:
+		return true, nil
+	case VTECompatOff:
+		return false, nil
+	case VTECompatAuto:
+	default:
+		err = fmt.Errorf("invalid %s value %q (want auto, on or off); using auto", source, mode)
+	}
+	_, vte := nonEmptyEnv(lookup, "VTE_VERSION")
+	return vte, err
 }
 
 // ResolvePermissionMode returns the effective permission mode.

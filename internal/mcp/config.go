@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"late/internal/common"
+	"late/internal/trust"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,9 +19,9 @@ type MCPConfig struct {
 // MCPServer represents a single MCP server configuration
 type MCPServer struct {
 	// Stdio subprocess (default when Command is set):
-	Command  string            `json:"command"`
-	Args     []string          `json:"args"`
-	Env      map[string]string `json:"env"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
 	// Remote server (used when URL is set):
 	URL           string `json:"url"`
 	TransportType string `json:"transportType,omitempty"` // "stdio", "sse", or "streamable-http"
@@ -65,12 +66,20 @@ func LoadMCPConfig() (*MCPConfig, error) {
 	return loadConfigFromFile(configPath)
 }
 
-// findConfigPath searches for config files in order of precedence
+// findConfigPath searches for config files in order of precedence.
+//
+// The project-level lookup is skipped entirely when project-local loading
+// is disabled (see trust.ProjectLocalDisabled): a project's
+// `.late/mcp_config.json` can start arbitrary external MCP server processes,
+// so when the folder has not been trusted the project config is ignored and
+// the user-level config is used instead.
 func findConfigPath() (string, error) {
 	// 1. Project-level: .late/mcp_config.json in current directory
-	projectPath := common.LateProjectMCPConfigPath()
-	if _, err := os.Stat(projectPath); err == nil {
-		return projectPath, nil
+	if !trust.ProjectLocalDisabled() {
+		projectPath := common.LateProjectMCPConfigPath()
+		if _, err := os.Stat(projectPath); err == nil {
+			return projectPath, nil
+		}
 	}
 
 	// 2. User-level config path

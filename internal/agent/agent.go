@@ -15,6 +15,8 @@ import (
 )
 
 // NewSubagentOrchestrator creates a new BaseOrchestrator for a built-in subagent.
+// toolRegistry is the shared subagent tool registry the child inherits
+// non-builtin tools (MCP, external, plugin, skill scripts) from.
 func NewSubagentOrchestrator(
 	c *client.Client,
 	goal string,
@@ -28,6 +30,7 @@ func NewSubagentOrchestrator(
 	saveSubagentHistory bool,
 	parent common.Orchestrator,
 	messenger tui.Messenger,
+	toolRegistry *common.ToolRegistry,
 ) (common.Orchestrator, error) {
 	return NewSubagentOrchestratorWithRegistry(
 		c,
@@ -43,11 +46,13 @@ func NewSubagentOrchestrator(
 		parent,
 		messenger,
 		nil,
+		toolRegistry,
 	)
 }
 
 // NewSubagentOrchestratorWithRegistry creates a new BaseOrchestrator for a subagent
 // resolved from registry (defaulting to built-in specs when registry is nil).
+// Non-builtin tools are inherited from toolRegistry, filtered by the spec.
 func NewSubagentOrchestratorWithRegistry(
 	c *client.Client,
 	goal string,
@@ -62,6 +67,7 @@ func NewSubagentOrchestratorWithRegistry(
 	parent common.Orchestrator,
 	messenger tui.Messenger,
 	registry *subagent.Registry,
+	toolRegistry *common.ToolRegistry,
 ) (common.Orchestrator, error) {
 	// 1. Resolve Subagent Spec
 	if registry == nil {
@@ -160,9 +166,11 @@ func NewSubagentOrchestratorWithRegistry(
 		}
 	}
 
-	// Inherit non-builtin tools (MCP, external, plugin) only when permitted by spec
-	if parent != nil && parent.Registry() != nil {
-		for _, t := range parent.Registry().All() {
+	// Inherit non-builtin tools (MCP, external, plugin, skill scripts) from the
+	// shared subagent tool registry — not the parent's, which lacks them in
+	// planner mode — only when permitted by spec.
+	if toolRegistry != nil {
+		for _, t := range toolRegistry.All() {
 			name := t.Name()
 			if subagent.IsHardBlockedTool(name) {
 				continue

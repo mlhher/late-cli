@@ -16,15 +16,15 @@ func newHelpTestFlagSet(t *testing.T) *flag.FlagSet {
 	bools := []string{
 		"help", "version", "continue", "continue-project", "show-cwd", "inject-cwd", "gemma-thinking",
 		"suppress-thinking-words", "save-subagent-histories", "enable-sqz", "auto-switch-view-on-spawn",
-		"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues",
+		"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues", "yolo",
 		"enable-images",
-		"use-tools", "enable-bash", "enable-subagents",
+		"use-tools", "enable-bash", "enable-subagents", "limit-orchestrator-as-planner",
 	}
 	for _, name := range bools {
 		def := name == "use-tools" || name == "enable-bash" || name == "enable-subagents"
 		fs.Bool(name, def, "usage of "+name)
 	}
-	strs := []string{"system-prompt", "system-prompt-file", "append-system-prompt", "theme", "prompt", "logit-bias", "subagent-logit-bias"}
+	strs := []string{"system-prompt", "system-prompt-file", "append-system-prompt", "theme", "prompt", "logit-bias", "subagent-logit-bias", "vte-compat"}
 	for _, name := range strs {
 		fs.String(name, "", "usage of "+name)
 	}

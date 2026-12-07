@@ -21,7 +21,7 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // StreamMsg is the TUI-wrapper for session stream events
@@ -110,11 +110,29 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case transcriptRenderedMsg:
 		m.applyTranscript(event)
 		return m.present(nil)
+	case tea.ModeReportMsg:
+		// bubbletea switches its renderer to grapheme widths when the
+		// terminal reports mode 2027 in any of these states (tea.go); follow
+		// it so layout and renderer keep measuring alike.
+		if event.Mode == ansi.ModeUnicodeCore {
+			m.graphemeWidth = event.Value == ansi.ModeReset || event.Value == ansi.ModeSet || event.Value == ansi.ModePermanentlySet
+			return m.present(nil)
+		}
 	case OrchestratorEventMsg:
 		if _, ok := event.Event.(common.ContentEvent); ok {
 			updated, cmd := m.updateChat(msg)
 			return updated.present(cmd)
 		}
+	}
+	if m.MessageMenu != nil {
+		handled, redraw, cmd := m.handleMessageMenu(msg)
+		if handled && !redraw {
+			return m, cmd
+		}
+		if handled {
+			return m.present(cmd)
+		}
+		m.screenDirty = true // the menu may have closed
 	}
 	if m.Mode == ViewChat && !m.EscConfirmPending && !m.ShowFilePicker {
 		switch event := msg.(type) {
@@ -422,14 +440,12 @@ func (m Model) updateInternal(msg tea.Msg) (Model, tea.Cmd) {
 		// removed or disabled plugins stop advertising their tools, new or
 		// re-enabled plugins' tools become callable. Done here in the
 		// update loop so the registry map is only touched from one place.
-		if m.Root != nil {
-			if reg := m.Root.Registry(); reg != nil {
-				for _, name := range msg.RemovedTools {
-					reg.Unregister(name)
-				}
-				for _, t := range msg.AddedTools {
-					reg.Register(t)
-				}
+		for _, reg := range m.PluginToolRegistries {
+			for _, name := range msg.RemovedTools {
+				reg.Unregister(name)
+			}
+			for _, t := range msg.AddedTools {
+				reg.Register(t)
 			}
 		}
 		m.ShowAutocomplete = false
@@ -686,46 +702,17 @@ func (m Model) updateInternal(msg tea.Msg) (Model, tea.Cmd) {
 							return m, nil
 						}
 					}
+					// A double click on a message opens its action popup; a
+					// single click does nothing, so stray clicks never pop it.
 					now := time.Now().UnixMilli()
-					if now-m.LastClickTime < 500 && m.LastClickX == mouseMsg.X && m.LastClickY == mouseMsg.Y {
-						m.LastClickTime = 0 // prevent triple click from double-triggering
-						clickedLine := m.Viewport.YOffset() + mouseMsg.Y
-						s := m.GetAgentState(m.Focused.ID())
-						if m.Mode == ViewChat {
-							clickedLine = s.Transcript.offset + mouseMsg.Y
-						}
-						var foundBlock *RenderBlock
-						for _, block := range s.RenderBlocks {
-							if clickedLine >= block.StartLine && clickedLine <= block.EndLine {
-								foundBlock = &block
-								break
-							}
-						}
-						if foundBlock != nil && foundBlock.Content != "" {
-							err := clipboard.WriteAll(foundBlock.Content)
-							if err == nil {
-								m.ToastMessage = "copied response to clipboard"
-								m.ToastWarning = false
-								if foundBlock.MessageIndex >= 0 {
-									history := m.Focused.History()
-									if foundBlock.MessageIndex < len(history) {
-										if history[foundBlock.MessageIndex].Role == "user" {
-											m.ToastMessage = "copied prompt to clipboard"
-										}
-									}
-								}
-								m.ToastExpireTime = time.Now().UnixMilli() + 3000
-								clearCmd := tea.Tick(3*time.Second, func(t time.Time) tea.Msg {
-									return clearToastMsg{}
-								})
-								m.updateViewport()
-								return m, clearCmd
-							}
-						}
+					double := now-m.lastClickAt < doubleClickMillis && m.lastClickX == mouseMsg.X && m.lastClickY == mouseMsg.Y
+					if double {
+						m.lastClickAt = 0 // a third click starts over
 					} else {
-						m.LastClickX = mouseMsg.X
-						m.LastClickY = mouseMsg.Y
-						m.LastClickTime = now
+						m.lastClickX, m.lastClickY, m.lastClickAt = mouseMsg.X, mouseMsg.Y, now
+					}
+					if double && m.transcriptInteractive() && !m.overTodoPane(mouseMsg.X) && m.openMessageMenu(mouseMsg.X, mouseMsg.Y) {
+						return m, nil
 					}
 				}
 			}
@@ -1024,40 +1011,7 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 			case "enter":
 				if m.RewindIndex >= 0 && m.RewindIndex < len(m.RewindEntries) {
 					entry := m.RewindEntries[m.RewindIndex]
-
-					// Place the selected user message into the input box
-					m.Input.Reset()
-					m.Input.SetValue(entry.Content)
-					m.Input.CursorEnd()
-
-					// Remove the selected user message and all subsequent messages from chat history
-					if err := m.Focused.Rewind(entry.Index); err != nil {
-						m.Err = err
-						return m, nil
-					}
-
-					m.Mode = ViewChat
-					m.RewindEntries = nil
-
-					focusedState.RenderedHistory = nil
-					focusedState.CachedHistoryLen = 0
-					focusedState.CachedHistoryTokens = 0
-					focusedState.LastTotalContent = ""
-					focusedState.CumulativeTokenCount = common.CalculateHistoryTokens(
-						m.Focused.History(),
-						m.Focused.SystemPrompt(),
-						m.Focused.ToolDefinitions(),
-					)
-
-					m.ToastMessage = "conversation rewound"
-					m.ToastWarning = false
-					m.ToastExpireTime = time.Now().UnixMilli() + 3000
-					clearCmd := tea.Tick(3*time.Second, func(t time.Time) tea.Msg {
-						return clearToastMsg{}
-					})
-
-					m.updateViewport()
-					return m, clearCmd
+					return m, m.rewindTo(entry.Index, entry.Content)
 				}
 				return m, nil
 			case "esc":

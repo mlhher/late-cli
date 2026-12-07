@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: late-podman [--image IMAGE] [--exec COMMAND] [--rebuild] [-e VAR[=VAL]] [--] [LATE_ARGS...]
+Usage: late-podman [--image IMAGE] [--exec COMMAND] [--rebuild] [--nvidia] [-e VAR[=VAL]] [--] [LATE_ARGS...]
 
 Run Late in a rootless Podman container with the current directory mounted at
 /workspace. The image must be Linux, glibc-based, and contain bash plus the
@@ -14,6 +14,7 @@ Options:
   --exec COMMAND   Run a Bash command before Late (may be specified repeatedly)
   -e, --env VAR    Set or forward environment variable (may be specified repeatedly)
   --rebuild        Force rebuild of devcontainer image and re-run setup commands
+  --nvidia         Expose NVIDIA GPUs (requires the NVIDIA Container Toolkit with CDI)
   -h, --help       Show this help
 
 When no image is configured, an interactive prompt offers to save the selected
@@ -28,6 +29,7 @@ die() {
 
 image=""
 rebuild=false
+nvidia=false
 startup_command=""
 cli_env=()
 late_args=()
@@ -87,6 +89,10 @@ while (($#)); do
             ;;
         --rebuild)
             rebuild=true
+            shift
+            ;;
+        --nvidia)
+            nvidia=true
             shift
             ;;
         -h|--help)
@@ -451,7 +457,12 @@ run_args+=(
     --volume "late-podman-cache-${clean_name}:/root/.cache"
     --entrypoint bash
     -e TERM="${TERM:-xterm-256color}"
+    -e LATE_TRUST_EPHEMERAL=1
 )
+
+if [[ "$nvidia" == true ]]; then
+    run_args+=(--device nvidia.com/gpu=all)
+fi
 
 for mount_spec in "${devcontainer_mounts[@]}"; do
     run_args+=(--mount "$mount_spec")
@@ -507,7 +518,7 @@ if [[ -d "$config_home/late" ]]; then
     run_args+=(--mount "type=bind,src=$config_home/late,target=/root/.config/late,ro=true")
 fi
 
-for variable in OPENAI_BASE_URL OPENAI_API_KEY OPENAI_MODEL LATE_SUBAGENT_BASE_URL LATE_SUBAGENT_API_KEY LATE_SUBAGENT_MODEL COLORTERM LANG LC_ALL; do
+for variable in OPENAI_BASE_URL OPENAI_API_KEY OPENAI_MODEL LATE_SUBAGENT_BASE_URL LATE_SUBAGENT_API_KEY LATE_SUBAGENT_MODEL COLORTERM LANG LC_ALL VTE_VERSION; do
     if [[ -v "$variable" ]]; then
         run_args+=(-e "$variable=${!variable}")
     fi
@@ -537,6 +548,11 @@ if [[ -n "$per_run_cmd" ]]; then
     eval "$per_run_cmd"
 fi
 
-exec /usr/local/bin/late --i-promise-i-have-backups-and-will-not-file-issues "$@"'
+trust_arg=--trust-folder
+for a in "$@"; do
+    case "$a" in -safe-mode*|--safe-mode*) trust_arg="" ;; esac
+done
+
+exec /usr/local/bin/late --i-promise-i-have-backups-and-will-not-file-issues ${trust_arg:+"$trust_arg"} "$@"'
 
 exec podman "${run_args[@]}" "$image" -c "$container_script" late-podman "$git_setup" "$post_create_cmd" "$post_create_hash" "$per_run_command" "${late_args[@]}"

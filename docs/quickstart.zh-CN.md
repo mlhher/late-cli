@@ -1,6 +1,6 @@
 # Late 快速入门指南
 
-[English](quickstart.md) | [简体中文](quickstart.zh-CN.md)
+[English](quickstart.md) | [简体中文](quickstart.zh-CN.md) | [日本語](quickstart.ja.md)
 
 只需几分钟，即可完成从安装到执行你的第一个自主编程任务。
 
@@ -149,6 +149,7 @@ Late 将编排器和活动中的子智能体展示在同一个终端界面中。
 | `Tab`               | 在编排器和活动中的子智能体之间切换 |
 | `Ctrl+O`            | 附加文件                                        |
 | `Ctrl+R` / 点击     | 展开或折叠工具输出（全部 / 单个调用）          |
+| 双击消息            | 打开操作菜单：复制、复制代码块、回溯           |
 | `Esc` / `Ctrl+G`    | 停止当前正在运行的智能体                     |
 | `/model`            | 更改编排器或 Worker 的模型                 |
 | `/rewind`           | 回溯到对话中更早的状态       |
@@ -156,11 +157,46 @@ Late 将编排器和活动中的子智能体展示在同一个终端界面中。
 | `/compose`          | 在你的 `$EDITOR` 中编写长指令         |
 | `Ctrl+D` / `Ctrl+C` | 退出                                                 |
 
-在任何时候输入 `/` 即可打开命令选择器（`Tab` 补全高亮的命令以便继续输入参数，`Enter` 直接执行）。
+在任何时候输入 `/` 即可打开命令选择器（`Tab` 补全高亮的命令以便继续输入参数，`Enter` 直接执行）；在 prompt 中任意位置输入 `@` 可按名称选择项目文件（模糊匹配，按 `Tab`/`Enter` 插入；被 `.gitignore`/`.llmignore` 忽略的文件不会列出）。
 
 当 Late 创建子智能体时，它们会在工作期间显示在独立的标签页中，并在完成任务后消失。
 
 每个已完成的工具调用都会在同一行显示结果：编辑显示 `✓ +3 -1`，失败的命令显示 `✗ exit 1 · FAIL`，被你拒绝的调用显示 `⊘ denied`。点击该行（或按 `Ctrl+R` 展开全部）即可查看详情：编辑的差异、命令的输出，或子智能体的完整报告。子智能体完成后其标签页会关闭，但其报告仍可在编排器的对话记录中通过这种方式查看。
+
+双击任意消息即可在变暗的界面上打开其操作菜单。**复制**会将整条消息以 Markdown 格式复制到剪贴板。**复制代码块**仅在你点击代码块内部时出现，只复制该代码块。**回溯到此处**（仅限你自己的提示）会删除该提示及其之后的所有内容，并将提示放回输入框，方便你编辑后重新发送，效果与 `/rewind` 相同。悬停或使用 `↑`/`↓` 选择，点击或按 `Enter` 执行，按 `Esc` 或点击菜单外部关闭。
+
+---
+
+## 消息时间戳
+
+* `/timestamps` 用于切换对话消息上低调的 `HH:MM:SS` 时间戳（显示在你的 prompt 卡片右下角，以及每条回复下方右对齐处）。
+* 该开关会持久化到 `config.json`（`show-timestamps`）。
+
+---
+
+## 信息栏
+
+* 状态栏下方有一行信息栏（默认显示；`/infobar` 可切换）。从左到右依次为：当前聚焦智能体的 endpoint 主机和模型（`localhost:9931 · qwen3.5-4b`）、授权模式（`approval ask`，无人监督运行时为 `approval off`）、待办进度（`todos 3/7`），以及正在运行或等待你授权的子智能体（仅在存在时显示）。
+* 右侧的 `turn 1m42s` 记录当前轮次的耗时：从你发送消息时开始计时，只要有任何智能体在工作就持续计时，所有智能体空闲时停止。因此在你发送下一条消息之前，它会一直显示上一轮的耗时。
+* 终端较窄时会整段隐藏（依次为主机、轮次耗时、待办、子智能体、授权模式），而不是截断一半；过长的主机名和模型名会以省略号截断。
+* 该开关会持久化到 `config.json`（`show-info-bar`）。
+
+---
+
+## 待办面板
+
+* 待办面板在对话记录右侧显示编排器的待办列表。在第一批待办创建之前它保持关闭，之后会自动打开一次，对话记录随之变窄以腾出空间。`/todos` 可随时切换；一旦你手动切换过，它就不会再自行开关。
+* 在 `config.json` 中设置 `"show-todo-pane": true` 可在启动时直接打开；设置为 `false` 则保持关闭，且永不自动打开。
+* 终端宽度小于 85 列时面板保持关闭；之后如果你把窗口拉宽，仍在等待打开的面板会随之打开。
+* 点击面板内部（或按 `Ctrl+T`）即可聚焦并滚动；聚焦的面板会高亮并标记为 `[focused · esc to unfocus]`。按 `Esc` 或点击面板外任意位置即可取消聚焦；输入的第一个可打印字符同样会取消聚焦，且该字符仍会进入输入框，因此面板不会吞掉你的输入。
+
+---
+
+## 终端显示
+
+**Windows：** 如果文字显示乱码、互相重叠，或屏幕上残留旧行的片段，请升级 Windows Terminal。1.22 之前的版本使用过时的控制台层（ConPTY），会错误地绘制 Late 的界面；升级到 1.22 或更高版本即可解决（[#162](https://github.com/mlhher/late-cli/issues/162)）。
+
+**VTE 终端（Ptyxis、GNOME Terminal 等）：** 这些终端可能会用自身的背景色而不是 Late 的背景色绘制部分界面。Late 会自动检测这些终端并修正此问题。如果检测失败（例如通过 SSH 连接时），请使用 `--vte-compat on` 启动 Late。
 
 ---
 
@@ -215,7 +251,7 @@ late-podman -- --continue
 
 > **注意：** `late-podman` 需要安装了 Podman 的 Linux。它包含额外的 SELinux 支持，并在 Silverblue 和 Universal Blue 镜像上开箱即用。
 
-> **注意：** Devcontainer 配置可以声明额外的挂载。Late 在构建沙箱时会遵守这些配置。
+> **注意：** Devcontainer 配置可以声明额外的挂载。Late 在构建容器时会遵守这些配置。
 
 ---
 
@@ -382,9 +418,10 @@ Late 的原生搜索工具会自动遵守你项目的 `.gitignore`，通过排�
 | `--enable-images` | 将模型视为支持图像（适用于非 llama.cpp 的服务器） |
 | `--save-subagent-histories` | 将子智能体的对话记录持久化到磁盘 |
 | `--max-async-subagents <n>` | 同时运行的子智能体数量上限（默认：1）。环境变量：`LATE_MAX_ASYNC_SUBAGENTS` |
+| `--auto-switch-view-on-spawn` | 新子智能体创建时自动切换到其视图，无需按 TAB（默认：关闭；可通过 `config.json` 中的 `auto_switch_view_on_spawn` 持久化） |
 | `--max-stream-retries <n>` | 每次 LLM 流式调用的最大重试次数，采用叠加抖动的指数退避（默认：10）；`0` 表示禁用流式重试。环境变量：`LATE_MAX_STREAM_RETRIES` |
 | `--loop-threshold <n>` | 连续出现这么多个相同的工具调用轮次后先警告、再停止（默认：5）；`0` 表示禁用。环境变量：`LATE_LOOP_THRESHOLD` |
 | `--ask-for-user-approval` | 要求对危险命令进行用户批准（默认值；覆盖 `config.json` 中的 `permission-mode`） |
-| `--i-promise-i-have-backups-and-will-not-file-issues` | 运行所有工具而不需要用户确认（覆盖 `config.json` 中的 `permission-mode`） |
+| `--i-promise-i-have-backups-and-will-not-file-issues`, `--yolo` | 运行所有工具而不需要用户确认（覆盖 `config.json` 中的 `permission-mode`） |
 
-上面的两个权限标志互斥：`--ask-for-user-approval` 和 `--i-promise-i-have-backups-and-will-not-file-issues` 最多只能传入一个。
+上面的两个权限标志互斥：`--ask-for-user-approval` 和 `--i-promise-i-have-backups-and-will-not-file-issues`（别名 `--yolo`）最多只能传入一个。

@@ -51,6 +51,7 @@ func TestNewSubagentOrchestratorWithGemmaThinking(t *testing.T) {
 		false, // saveSubagentHistory
 		parent,
 		nil, // messenger
+		nil, // subagentRegistry
 	)
 
 	if err != nil {
@@ -85,6 +86,7 @@ func TestNewSubagentOrchestratorWithGemmaThinking(t *testing.T) {
 		false, // saveSubagentHistory
 		parent,
 		nil, // messenger
+		nil, // subagentRegistry
 	)
 
 	if err != nil {
@@ -137,6 +139,7 @@ func TestNewSubagentOrchestratorGemmaThinkingWithCWD(t *testing.T) {
 		false, // saveSubagentHistory
 		parent,
 		nil, // messenger
+		nil, // subagentRegistry
 	)
 
 	if err != nil {
@@ -200,6 +203,7 @@ func TestNewSubagentOrchestratorID(t *testing.T) {
 		false,
 		parent,
 		nil,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("Failed to create subagent: %v", err)
@@ -249,6 +253,7 @@ func TestNewSubagentOrchestrator_ConcurrentSpawn(t *testing.T) {
 				false,             // saveSubagentHistory
 				parent,
 				nil, // messenger
+				nil, // subagentRegistry
 			)
 			if err != nil {
 				t.Errorf("Failed to create subagent orchestrator: %v", err)
@@ -336,6 +341,7 @@ func TestNewSubagentOrchestrator_PersistsWhenOptedIn(t *testing.T) {
 		true,              // saveSubagentHistory
 		parent,
 		nil, // messenger
+		nil, // subagentRegistry
 	)
 	if err != nil {
 		t.Fatalf("Failed to create subagent orchestrator: %v", err)
@@ -411,6 +417,7 @@ func TestNewSubagentOrchestrator_RejectsUnsafeParentSessionID(t *testing.T) {
 		true,              // saveSubagentHistory
 		parent,
 		nil, // messenger
+		nil, // subagentRegistry
 	)
 	if err == nil {
 		t.Fatalf("Expected error for unsafe parentSessionID, got nil")
@@ -454,6 +461,7 @@ func TestNewSubagentOrchestrator_InMemoryByDefault(t *testing.T) {
 		false,             // saveSubagentHistory
 		parent,
 		nil, // messenger
+		nil, // subagentRegistry
 	)
 	if err != nil {
 		t.Fatalf("Failed to create subagent orchestrator: %v", err)
@@ -495,6 +503,7 @@ func TestNewSubagentOrchestrator_SecondSpawnGetsNextID(t *testing.T) {
 			true,              // saveSubagentHistory
 			parent,
 			nil, // messenger
+			nil, // subagentRegistry
 		)
 		if err != nil {
 			t.Fatalf("Failed to create subagent orchestrator: %v", err)
@@ -524,7 +533,7 @@ func TestNewSubagentOrchestrator_ResumedParentUsesNextHistoryPath(t *testing.T) 
 	parentSession.SetSubagentMetadata(0, &saveHistories)
 	parent := orchestrator.NewBaseOrchestrator("parent", parentSession, nil, 10)
 
-	first, err := NewSubagentOrchestrator(c, "first goal", nil, "researcher", map[string]bool{}, false, false, 10, "session-test", true, parent, nil)
+	first, err := NewSubagentOrchestrator(c, "first goal", nil, "researcher", map[string]bool{}, false, false, 10, "session-test", true, parent, nil, nil)
 	if err != nil {
 		t.Fatalf("first NewSubagentOrchestrator() error = %v", err)
 	}
@@ -546,7 +555,7 @@ func TestNewSubagentOrchestrator_ResumedParentUsesNextHistoryPath(t *testing.T) 
 	resumedSession.SetSubagentMetadata(meta.SubagentSeq, meta.SaveSubagentHistories)
 	resumedParent := orchestrator.NewBaseOrchestrator("parent", resumedSession, nil, 10)
 
-	second, err := NewSubagentOrchestrator(c, "second goal", nil, "coder", map[string]bool{}, false, false, 10, "session-test", true, resumedParent, nil)
+	second, err := NewSubagentOrchestrator(c, "second goal", nil, "coder", map[string]bool{}, false, false, 10, "session-test", true, resumedParent, nil, nil)
 	if err != nil {
 		t.Fatalf("resumed NewSubagentOrchestrator() error = %v", err)
 	}
@@ -600,6 +609,7 @@ func TestSubagentRegistryHasNoTodoTools(t *testing.T) {
 		false,
 		parent,
 		nil,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("Failed to create subagent orchestrator: %v", err)
@@ -648,6 +658,7 @@ func TestSubagentRegistryDoesNotInheritSpawnTools(t *testing.T) {
 		"",
 		false,
 		parent,
+		nil,
 		nil,
 	)
 	if err != nil {
@@ -736,7 +747,7 @@ func TestNewSubagentOrchestratorWithRegistry_StrictToolScoping(t *testing.T) {
 	}
 
 	t.Run("custom reviewer gets exact prompt and strictly scoped tools", func(t *testing.T) {
-		child, err := NewSubagentOrchestratorWithRegistry(c, "audit diff", nil, "reviewer", enabledTools, true, false, 50, "", false, parent, nil, reg)
+		child, err := NewSubagentOrchestratorWithRegistry(c, "audit diff", nil, "reviewer", enabledTools, true, false, 50, "", false, parent, nil, reg, mockSession.Registry)
 		if err != nil {
 			t.Fatalf("NewSubagentOrchestratorWithRegistry() error = %v", err)
 		}
@@ -762,7 +773,7 @@ func TestNewSubagentOrchestratorWithRegistry_StrictToolScoping(t *testing.T) {
 	})
 
 	t.Run("explicit empty tools yields zero tools", func(t *testing.T) {
-		child, err := NewSubagentOrchestratorWithRegistry(c, "think", nil, "pure-thinker", enabledTools, false, false, 10, "", false, parent, nil, reg)
+		child, err := NewSubagentOrchestratorWithRegistry(c, "think", nil, "pure-thinker", enabledTools, false, false, 10, "", false, parent, nil, reg, mockSession.Registry)
 		if err != nil {
 			t.Fatalf("NewSubagentOrchestratorWithRegistry() error = %v", err)
 		}
@@ -772,7 +783,7 @@ func TestNewSubagentOrchestratorWithRegistry_StrictToolScoping(t *testing.T) {
 	})
 
 	t.Run("disallowed_tools strips bash from wildcard", func(t *testing.T) {
-		child, err := NewSubagentOrchestratorWithRegistry(c, "edit", nil, "wildcard-no-bash", enabledTools, false, false, 10, "", false, parent, nil, reg)
+		child, err := NewSubagentOrchestratorWithRegistry(c, "edit", nil, "wildcard-no-bash", enabledTools, false, false, 10, "", false, parent, nil, reg, mockSession.Registry)
 		if err != nil {
 			t.Fatalf("NewSubagentOrchestratorWithRegistry() error = %v", err)
 		}
@@ -785,7 +796,7 @@ func TestNewSubagentOrchestratorWithRegistry_StrictToolScoping(t *testing.T) {
 	})
 
 	t.Run("built-in coder inherits mcp, plugin, and external tools", func(t *testing.T) {
-		child, err := NewSubagentOrchestratorWithRegistry(c, "code", nil, "coder", enabledTools, false, false, 10, "", false, parent, nil, reg)
+		child, err := NewSubagentOrchestratorWithRegistry(c, "code", nil, "coder", enabledTools, false, false, 10, "", false, parent, nil, reg, mockSession.Registry)
 		if err != nil {
 			t.Fatalf("NewSubagentOrchestratorWithRegistry() error = %v", err)
 		}
