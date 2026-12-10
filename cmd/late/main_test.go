@@ -288,6 +288,31 @@ func TestDeriveEffectiveSessionID(t *testing.T) {
 	}
 }
 
+func TestInjectSubagentsSection(t *testing.T) {
+	roster := "- `coder` (async): Writes code.\n- `researcher` (async): Reads code."
+	section := "## Available Subagents\n" + roster
+	tests := []struct {
+		name    string
+		prompt  string
+		enabled bool
+		want    string
+	}{
+		{"built-in placeholder replaced in place", "A\n\n${{SUBAGENTS}}\n\nB", true, "A\n\n" + section + "\n\nB"},
+		{"custom prompt gets it appended", "You are a helpful assistant.", true, "You are a helpful assistant.\n\n" + section + "\n"},
+		{"custom prompt trailing newlines trimmed", "Hi\n\n\n", true, "Hi\n\n" + section + "\n"},
+		{"empty prompt", "", true, section + "\n"},
+		{"disabled removes placeholder", "A\n\n${{SUBAGENTS}}\n\nB", false, "A\n\n\n\nB"},
+		{"disabled leaves custom prompt alone", "You are a helpful assistant.", false, "You are a helpful assistant."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := injectSubagentsSection(tt.prompt, roster, tt.enabled); got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestValidateSuppressThinkingWords(t *testing.T) {
 	tests := []struct {
 		name                  string

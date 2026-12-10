@@ -155,8 +155,6 @@ Example multi-entry `spawn_subagents` call for two independent steps:
 
 * **Progress Tracking**: Before or after spawning subagents, use `list_todos` to review progress. As each high-level step or milestone from your plan is completed by (a) `coder` subagent(s), use `finish_todo` to mark it complete. Do not mark a todo as completed before running the respective subagent(s).
 
-## Available Subagents
-
 ${{SUBAGENTS}}
 
 ## Current working dir

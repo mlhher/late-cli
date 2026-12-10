@@ -94,6 +94,7 @@ func main() {
 	useToolsReq := flag.Bool("use-tools", true, "Offer tools to the main agent at all.")
 	enableBashReq := flag.Bool("enable-bash", true, "Enable the bash tool.")
 	injectCWDReq := flag.Bool("inject-cwd", true, "Replace ${{CWD}} in the system prompt with the working directory.")
+	injectSubagentsReq := flag.Bool("inject-subagents", true, "Add the '## Available Subagents' list to the system prompt (at ${{SUBAGENTS}}, else appended).")
 	enableSubagentsReq := flag.Bool("enable-subagents", true, "Allow the agent to spawn subagents.")
 	limitPlannerReq := flag.Bool("limit-orchestrator-as-planner", false, "Limit the orchestrator to a pure planner: planning, todos, and skill tools remain available, spawn_subagent is forced on, and direct file, shell, search, or external/MCP tool access is removed.")
 	gemmaThinkingReq := flag.Bool("gemma-thinking", false, "Prepend the Gemma <|think|> token to the system prompt.")
@@ -375,9 +376,9 @@ func main() {
 		systemPrompt = common.ApplyOptionalSection(systemPrompt, "default", !*limitPlannerReq)
 	}
 
+	systemPrompt = injectSubagentsSection(systemPrompt, subagentRegistry.FormatOrchestratorSection(), *injectSubagentsReq)
 	systemPrompt = common.ReplacePlaceholders(systemPrompt, map[string]string{
 		"${{MAX_ASYNC_SUBAGENTS}}": fmt.Sprintf("%d", maxAsyncSubagents),
-		"${{SUBAGENTS}}":           subagentRegistry.FormatOrchestratorSection(),
 	})
 
 	if *injectCWDReq {
@@ -1123,6 +1124,27 @@ func newModelClient(ctx context.Context, setting appconfig.ModelSetting, enableI
 	}
 	c.DiscoverBackend(ctx)
 	return c
+}
+
+// injectSubagentsSection adds the "## Available Subagents" list (roster lines
+// from FormatOrchestratorSection) to prompt. It goes where ${{SUBAGENTS}}
+// sits (the built-in prompt has it); a prompt without the placeholder (a
+// custom one) gets it appended. Disabled, the placeholder is removed and
+// nothing is added.
+func injectSubagentsSection(prompt, roster string, enabled bool) string {
+	const placeholder = "${{SUBAGENTS}}"
+	if !enabled {
+		return strings.ReplaceAll(prompt, placeholder, "")
+	}
+	section := "## Available Subagents\n" + roster
+	if strings.Contains(prompt, placeholder) {
+		return strings.ReplaceAll(prompt, placeholder, section)
+	}
+	trimmed := strings.TrimRight(prompt, "\n")
+	if trimmed == "" {
+		return section + "\n"
+	}
+	return trimmed + "\n\n" + section + "\n"
 }
 
 func validateSuppressThinkingWords(suppressThinkingWords bool, orchestratorModel, subagentModel string, appConfig *appconfig.Config, subagentRegistry *subagent.Registry) error {

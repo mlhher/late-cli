@@ -19,7 +19,7 @@ var flagGroups = []struct {
 }{
 	{"General", []string{"help", "version"}, ""},
 	{"Session & startup", []string{"continue", "continue-project", "prompt", "theme", "show-cwd", "vte-compat"}, ""},
-	{"System prompt", []string{"system-prompt", "system-prompt-file", "append-system-prompt", "inject-cwd", "gemma-thinking"}, ""},
+	{"System prompt", []string{"system-prompt", "system-prompt-file", "append-system-prompt", "inject-cwd", "inject-subagents", "gemma-thinking"}, ""},
 	{"Model & streaming", []string{"logit-bias", "suppress-thinking-words", "max-stream-retries", "loop-threshold"}, ""},
 	{"Subagents", []string{"enable-subagents", "limit-orchestrator-as-planner", "subagent-max-turns", "subagent-logit-bias", "save-subagent-histories", "max-async-subagents", "auto-switch-view-on-spawn"}, ""},
 	{"Tools", []string{"use-tools", "enable-bash", "enable-images", "enable-sqz"}, ""},
