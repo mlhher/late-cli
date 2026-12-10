@@ -1743,10 +1743,19 @@ func registerSpawnTool(sess *session.Session, enableSubagentsReq, limitPlanner, 
 	if !(enableSubagentsReq || limitPlanner) {
 		return
 	}
+	spawn := spawnSingle
 	if batchSpawnEnabled {
-		sess.Registry.Register(spawnMulti)
-	} else {
-		sess.Registry.Register(spawnSingle)
+		spawn = spawnMulti
+	}
+	sess.Registry.Register(spawn)
+
+	// The orchestrator has no write tools; point its bash description at the
+	// spawn tool so file changes go to a subagent instead of being attempted
+	// through bash first. Re-registered as a copy rather than mutated in place.
+	if sh, ok := sess.Registry.Get("bash").(*tool.ShellTool); ok && !sh.HasWriteTools {
+		updated := *sh
+		updated.SpawnTool = spawn.Name()
+		sess.Registry.Register(&updated)
 	}
 }
 

@@ -288,6 +288,33 @@ func TestDeriveEffectiveSessionID(t *testing.T) {
 	}
 }
 
+func TestRegisterSpawnToolPointsBashAtSpawnTool(t *testing.T) {
+	enabledTools := map[string]bool{"bash": true, "read_file": true}
+	for _, tc := range []struct {
+		batch bool
+		want  string
+	}{{false, "spawn_subagent"}, {true, "spawn_subagents"}} {
+		c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+		sess, _, _ := buildRegistries(c, "", nil, "", false, enabledTools, nil, nil, nil, false)
+		registerSpawnTool(sess, true, false, tc.batch, tool.SpawnSubagentTool{}, tool.SpawnSubagentsTool{})
+		sh, ok := sess.Registry.Get("bash").(*tool.ShellTool)
+		if !ok {
+			t.Fatalf("batch=%v: bash not registered as *tool.ShellTool", tc.batch)
+		}
+		if sh.SpawnTool != tc.want {
+			t.Errorf("batch=%v: SpawnTool = %q, want %q", tc.batch, sh.SpawnTool, tc.want)
+		}
+	}
+
+	// Subagents off: no spawn tool, so no delegation hint.
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+	sess, _, _ := buildRegistries(c, "", nil, "", false, enabledTools, nil, nil, nil, false)
+	registerSpawnTool(sess, false, false, false, tool.SpawnSubagentTool{}, tool.SpawnSubagentsTool{})
+	if sh, ok := sess.Registry.Get("bash").(*tool.ShellTool); !ok || sh.SpawnTool != "" {
+		t.Errorf("expected bash without SpawnTool when subagents are off, got %+v", sh)
+	}
+}
+
 func TestInjectSubagentsSection(t *testing.T) {
 	roster := "- `coder` (async): Writes code.\n- `researcher` (async): Reads code."
 	section := "## Available Subagents\n" + roster

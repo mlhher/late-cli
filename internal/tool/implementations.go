@@ -287,8 +287,12 @@ func (t *ShellTool) WrapError(ctx context.Context, err error) error {
 		errorMsg = fmt.Sprintf("Do not use %s commands like `cat > file` or `echo > file` to write files. Use the native `write_file` or `target_edit` tools instead. %s", shellDisplayName(), err.Error())
 	} else if role := strings.TrimSpace(t.Role); role != "" && !strings.EqualFold(role, "Orchestrator") {
 		errorMsg = fmt.Sprintf("File writes are forbidden in your current role as %s. %s", role, err.Error())
+	} else if t.SpawnTool != "" {
+		errorMsg = fmt.Sprintf("You cannot write files directly. To change files, delegate to a subagent via `%s`. %s", t.SpawnTool, err.Error())
 	} else {
-		errorMsg = fmt.Sprintf("You are an architect/planner agent. You cannot write files. To modify files, you must delegate to a coder subagent. %s", err.Error())
+		// No write tools and no spawn tool: there is no way to change files,
+		// so say so instead of pointing at a tool that does not exist.
+		errorMsg = fmt.Sprintf("File writes are not available to you in this session. %s", err.Error())
 	}
 
 	return fmt.Errorf("%s", errorMsg)
@@ -314,6 +318,10 @@ const maxBashOutputChars = 32768
 type ShellTool struct {
 	HasWriteTools bool
 	Role          string
+	// SpawnTool names the subagent spawn tool registered alongside this
+	// shell tool ("" when none). Without write tools, the description then
+	// points file changes at it instead of leaving bash as the only option.
+	SpawnTool string
 }
 
 func shellDisplayName() string {
@@ -342,17 +350,21 @@ func (t ShellTool) Description() string {
 			allowedRedirectNote(),
 		)
 	}
+	delegate := ""
+	if t.SpawnTool != "" {
+		delegate = fmt.Sprintf(" To change files, delegate to a subagent via `%s`.", t.SpawnTool)
+	}
 	if role := strings.TrimSpace(t.Role); role != "" {
 		return base + fmt.Sprintf(
 			"Do not write or redirect output to files ('>'/'>>') — file writes are forbidden in your current role as %s (%s).",
 			role,
 			allowedRedirectNote(),
-		)
+		) + delegate
 	}
 	return base + fmt.Sprintf(
 		"Do not write or redirect output to files ('>'/'>>') — file writes are forbidden in your current role (%s).",
 		allowedRedirectNote(),
-	)
+	) + delegate
 }
 func (t ShellTool) Parameters() json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{
