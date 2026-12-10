@@ -1002,6 +1002,7 @@ func (m *Model) updateViewport() {
 
 ### Prompt & Composition
   **enter**           Submit prompt
+  **enter** (busy)    Queues it; pending tool calls are skipped so it comes first
   **alt+enter**       Insert newline into prompt
   **/compose**        Draft prompt in external $EDITOR
   **/**               Command picker (tab completes, enter runs)

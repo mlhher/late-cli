@@ -157,6 +157,8 @@ The essentials:
 | `/compose`          | Draft a longer instruction in your `$EDITOR`         |
 | `Ctrl+D` / `Ctrl+C` | Quit                                                 |
 
+Sending a message while an agent is still working does not interrupt it. Late queues your message, and any tool call still pending is skipped rather than executed: the model receives a result saying that a new message arrived and takes priority, so it addresses yours first and then decides whether that tool call is still needed. This defers every pending tool call, not just subagent spawns. Your message is delivered at the next turn boundary, once the current response has finished, so the model's thinking always completes normally. To stop the agent outright instead, press `Esc` / `Ctrl+G`: that cancels the run and puts the queued text back in the input so you can resend it immediately.
+
 Type `/` at any time to open the command picker (`Tab` fills in the highlighted command so you can add arguments, `Enter` runs it), and `@` anywhere in your prompt to pick a project file by name (fuzzy, `Tab`/`Enter` to insert; files ignored by `.gitignore`/`.llmignore` are not offered).
 
 When Late creates subagents, each appears in its own tab while it works and disappears after completing its task.
