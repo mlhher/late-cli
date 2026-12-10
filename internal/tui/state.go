@@ -70,6 +70,7 @@ var AvailableCommands = []CommandDef{
 	{Name: "/new", Description: "Start fresh conversation"},
 	{Name: "/quit", Description: "Exit the application"},
 	{Name: "/rewind", Description: "Rewind conversation history"},
+	{Name: "/rewind-compose", Description: "Rewind to a prompt and edit it in $EDITOR"},
 	{Name: "/themes", Description: "List and switch themes"},
 	{Name: "/timestamps", Description: "Toggle message timestamps"},
 	{Name: "/todos", Description: "Toggle live todo progress pane"},
@@ -302,6 +303,7 @@ type Model struct {
 	// Rewind view
 	RewindEntries []RewindEntry
 	RewindIndex   int
+	RewindCompose bool // true when ViewRewind was opened via /rewind-compose (Enter edits in $EDITOR)
 
 	// Slash-command autocomplete
 	ShowAutocomplete   bool

@@ -1022,6 +1022,7 @@ func (m *Model) updateViewport() {
   **/new**            Start fresh conversation session
   **/quit**           Exit Late
   **/rewind**         Time-travel back to previous prompt
+  **/rewind-compose** Rewind & edit a prompt in $EDITOR
   **/themes**         List and switch themes
 `
 
@@ -1274,13 +1275,14 @@ func (m *Model) renderWelcomeMessage() string {
 		Render(lipgloss.JoinVertical(lipgloss.Left,
 			headerStyle.Render("Essential Commands"),
 			"",
-			keyStyle.Render(" /compose  ")+descStyle.Render("Draft prompt in external $EDITOR"),
-			keyStyle.Render(" /log      ")+descStyle.Render("Browse git commit log & diffs"),
-			keyStyle.Render(" /model    ")+descStyle.Render("Select AI models for agents"),
-			keyStyle.Render(" /new      ")+descStyle.Render("Start fresh conversation"),
-			keyStyle.Render(" /rewind   ")+descStyle.Render("Time-travel back to any prompt"),
-			keyStyle.Render(" ctrl+o    ")+descStyle.Render("Attach files or images"),
-			keyStyle.Render(" ctrl+h    ")+descStyle.Render("Full keyboard shortcut reference"),
+			keyStyle.Render(" /compose         ")+descStyle.Render("Draft prompt in external $EDITOR"),
+			keyStyle.Render(" /log             ")+descStyle.Render("Browse git commit log & diffs"),
+			keyStyle.Render(" /model           ")+descStyle.Render("Select AI models for agents"),
+			keyStyle.Render(" /new             ")+descStyle.Render("Start fresh conversation"),
+			keyStyle.Render(" /rewind          ")+descStyle.Render("Time-travel back to any prompt"),
+			keyStyle.Render(" /rewind-compose  ")+descStyle.Render("Rewind & edit a prompt in $EDITOR"),
+			keyStyle.Render(" ctrl+o           ")+descStyle.Render("Attach files or images"),
+			keyStyle.Render(" ctrl+h           ")+descStyle.Render("Full keyboard shortcut reference"),
 		))
 
 	promptHint := lipgloss.NewStyle().Foreground(subtextColor).Italic(true).Render(
@@ -1618,7 +1620,11 @@ func (m *Model) renderRewindView() {
 	}
 
 	// Footer hint
-	footer := viewFooterStyle.Render(fmt.Sprintf("↑↓ choose message · Enter rewind here · Esc cancel  (%d messages)", len(m.RewindEntries)))
+	enterHint := "Enter rewind here"
+	if m.RewindCompose {
+		enterHint = "Enter rewind & edit here"
+	}
+	footer := viewFooterStyle.Render(fmt.Sprintf("↑↓ choose message · %s · Esc cancel  (%d messages)", enterHint, len(m.RewindEntries)))
 	lines = append(lines, "", footer)
 
 	m.Viewport.SetContent(strings.Join(lines, "\n"))
