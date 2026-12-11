@@ -22,6 +22,13 @@ import (
 // wedge the first request or the TUI.
 const defaultBootstrapGateTimeout = 30 * time.Second
 
+// queuedToolDeferralResult is written in place of a tool result when the user
+// sent a message while that tool call was pending. executor.go always records a
+// result for every tool_call, so the call must still produce one; skipping the
+// runner and returning this string keeps history structurally valid (no
+// orphaned tool_calls) and tells the model their message takes priority.
+const queuedToolDeferralResult = "Not executed: a new message from the user arrived while this tool call was pending, and it takes priority. Address their message first, then decide whether this tool call is still needed."
+
 // BaseOrchestrator implements common.Orchestrator and manages an agent's run loop.
 type BaseOrchestrator struct {
 	id          string
@@ -105,6 +112,32 @@ func (o *BaseOrchestrator) SetMiddlewares(middlewares []common.ToolMiddleware) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.middlewares = middlewares
+}
+
+// toolMiddlewares returns the middleware chain handed to executor.RunLoop, with
+// the queue gate prepended so it is the outermost wrapper: it preempts plugin
+// hooks and the TUI approval dialog too, so the user is never asked to approve a
+// tool call that is about to be skipped.
+//
+// The gate is evaluated per call at execution time, not at decision time,
+// because by then the model's tool_calls are already committed to history
+// (executor.go:651-653) and cannot be un-decided. executor.go:118-122 wraps in
+// reverse order, so middlewares[0] is outermost.
+func (o *BaseOrchestrator) toolMiddlewares() []common.ToolMiddleware {
+	gate := func(next common.ToolRunner) common.ToolRunner {
+		return func(ctx context.Context, tc client.ToolCall) (string, error) {
+			if o.hasQueuedMessages() {
+				return queuedToolDeferralResult, nil
+			}
+			return next(ctx, tc)
+		}
+	}
+
+	base := o.Middlewares()
+	out := make([]common.ToolMiddleware, 0, len(base)+1)
+	out = append(out, gate)
+	out = append(out, base...)
+	return out
 }
 
 // SetDiagnostics installs fn as this orchestrator's diagnostics sink: reportf
@@ -232,6 +265,15 @@ func (o *BaseOrchestrator) DrainQueuedMessages() []string {
 	}
 	o.pendingMsgs = nil
 	return msgs
+}
+
+// hasQueuedMessages reports whether the user sent a message while this agent
+// was already running. The tool middleware chain uses it to decide whether a
+// pending tool call should be skipped in favour of the user's message.
+func (o *BaseOrchestrator) hasQueuedMessages() bool {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return len(o.pendingMsgs) > 0
 }
 
 func (o *BaseOrchestrator) ID() string { return o.id }
@@ -427,7 +469,7 @@ func (o *BaseOrchestrator) Execute(text string) (string, error) {
 			default:
 			}
 		},
-		o.middlewares,
+		o.toolMiddlewares(),
 	)
 
 	if err != nil {
@@ -620,7 +662,7 @@ func (o *BaseOrchestrator) run() {
 				default:
 				}
 			},
-			o.middlewares,
+			o.toolMiddlewares(),
 		)
 
 		// Reset accumulator after finished or ready for next turn

@@ -995,3 +995,160 @@ func TestBootstrapGateWaitNotifierFiresOnStartWhenGateCloses(t *testing.T) {
 		t.Fatalf("expected exactly 1 LLM request, got %d", got)
 	}
 }
+
+// sentinelToolResult is what the recording middleware installed by the queue-gate
+// tests returns. It is deliberately unlike queuedToolDeferralResult so a test can
+// tell which side of the gate produced the result.
+const sentinelToolResult = "sentinel middleware executed the tool call"
+
+// newPendingToolCall is the dummy tool call pushed through the middleware chain.
+// The gate never inspects the call, so the fields only need to be shaped like a
+// real function call.
+func newPendingToolCall() client.ToolCall {
+	return client.ToolCall{
+		Index:    0,
+		ID:       "call_queue_gate_probe",
+		Type:     "function",
+		Function: client.FunctionCall{Name: "read_file", Arguments: "{}"},
+	}
+}
+
+// newQueueGateOrchestrator returns an orchestrator whose only inner middleware is
+// a sentinel that counts every invocation and returns sentinelToolResult. The
+// count is what a test reads to see whether the queue gate let the call through.
+// The session is nil on purpose: toolMiddlewares, hasQueuedMessages, Submit's busy
+// branch and DrainQueuedMessages never touch it.
+func newQueueGateOrchestrator(t *testing.T) (*BaseOrchestrator, *atomic.Int32) {
+	t.Helper()
+
+	sentinelInvocations := &atomic.Int32{}
+	// The sentinel never calls next: it is the innermost wrapper, so reaching it
+	// means the whole chain ran.
+	sentinel := func(_ common.ToolRunner) common.ToolRunner {
+		return func(_ context.Context, _ client.ToolCall) (string, error) {
+			sentinelInvocations.Add(1)
+			return sentinelToolResult, nil
+		}
+	}
+
+	return NewBaseOrchestrator("queue-gate", nil, []common.ToolMiddleware{sentinel}, 1), sentinelInvocations
+}
+
+// queueMessageWhileRunning simulates the user sending a message mid-run: isRunning
+// is set under mu first so Submit takes its busy branch, which appends to
+// pendingMsgs and emits MessageQueuedEvent on the buffered eventCh without
+// dereferencing the session.
+func queueMessageWhileRunning(t *testing.T, orchestrator *BaseOrchestrator, text string) {
+	t.Helper()
+
+	orchestrator.mu.Lock()
+	orchestrator.isRunning = true
+	orchestrator.mu.Unlock()
+
+	if err := orchestrator.Submit(text, nil); err != nil {
+		t.Fatalf("Submit(%q) error = %v, want nil", text, err)
+	}
+}
+
+// runPendingToolCall wraps the orchestrator's middleware chain the way
+// executor.ExecuteToolCalls does — in reverse order, so the first middleware is
+// outermost — and runs a dummy tool call through it.
+func runPendingToolCall(orchestrator *BaseOrchestrator) (string, error) {
+	baseRunner := common.ToolRunner(func(_ context.Context, tc client.ToolCall) (string, error) {
+		return "executed " + tc.Function.Name, nil
+	})
+
+	middlewares := orchestrator.toolMiddlewares()
+	runner := baseRunner
+	for index := len(middlewares) - 1; index >= 0; index-- {
+		runner = middlewares[index](runner)
+	}
+	return runner(context.Background(), newPendingToolCall())
+}
+
+// requireGateDeferral runs a tool call and requires the gate's deferral result,
+// with no error and the sentinel unreached.
+func requireGateDeferral(t *testing.T, orchestrator *BaseOrchestrator, sentinelInvocations *atomic.Int32) {
+	t.Helper()
+
+	result, err := runPendingToolCall(orchestrator)
+	if err != nil {
+		t.Fatalf("tool call error = %v, want nil", err)
+	}
+	if result != queuedToolDeferralResult {
+		t.Fatalf("tool call result = %q, want the deferral result %q", result, queuedToolDeferralResult)
+	}
+	if got := sentinelInvocations.Load(); got != 0 {
+		t.Fatalf("sentinel invocations = %d, want 0: a queued message must preempt the tool call", got)
+	}
+}
+
+// TestToolMiddlewares_QueueGate pins the queue gate toolMiddlewares() prepends: a
+// message queued while a tool call is pending replaces that call's result with
+// queuedToolDeferralResult and never reaches the inner middlewares, and draining
+// the queue lets calls through again.
+func TestToolMiddlewares_QueueGate(t *testing.T) {
+	t.Run("empty queue passes the call through", func(t *testing.T) {
+		orchestrator, sentinelInvocations := newQueueGateOrchestrator(t)
+
+		result, err := runPendingToolCall(orchestrator)
+
+		if err != nil {
+			t.Fatalf("tool call error = %v, want nil", err)
+		}
+		if got := sentinelInvocations.Load(); got != 1 {
+			t.Fatalf("sentinel invocations = %d, want 1: the gate must not defer on an empty queue", got)
+		}
+		if result != sentinelToolResult {
+			t.Fatalf("tool call result = %q, want the sentinel result %q, not the deferral result %q",
+				result, sentinelToolResult, queuedToolDeferralResult)
+		}
+	})
+
+	t.Run("queued message defers the call", func(t *testing.T) {
+		orchestrator, sentinelInvocations := newQueueGateOrchestrator(t)
+		queueMessageWhileRunning(t, orchestrator, "stop and listen to me")
+
+		requireGateDeferral(t, orchestrator, sentinelInvocations)
+	})
+
+	t.Run("gate is outermost in the chain", func(t *testing.T) {
+		orchestrator, sentinelInvocations := newQueueGateOrchestrator(t)
+		queueMessageWhileRunning(t, orchestrator, "stop and listen to me")
+
+		// The chain is the installed chain plus the gate as one extra link.
+		chain := orchestrator.toolMiddlewares()
+		if len(chain) != len(orchestrator.Middlewares())+1 {
+			t.Fatalf("len(toolMiddlewares()) = %d, want len(Middlewares())+1 = %d",
+				len(chain), len(orchestrator.Middlewares())+1)
+		}
+
+		// The ordering pin. The sentinel is the only installed middleware, so a
+		// gate appended after it (or no gate at all) would run the sentinel first
+		// and this assertion would fail; only an outermost gate defers.
+		requireGateDeferral(t, orchestrator, sentinelInvocations)
+	})
+
+	t.Run("draining the queue stops the gate deferring", func(t *testing.T) {
+		orchestrator, sentinelInvocations := newQueueGateOrchestrator(t)
+		queueMessageWhileRunning(t, orchestrator, "stop and listen to me")
+
+		requireGateDeferral(t, orchestrator, sentinelInvocations)
+
+		drained := orchestrator.DrainQueuedMessages()
+		if len(drained) != 1 || drained[0] != "stop and listen to me" {
+			t.Fatalf("DrainQueuedMessages() = %v, want [stop and listen to me]", drained)
+		}
+
+		result, err := runPendingToolCall(orchestrator)
+		if err != nil {
+			t.Fatalf("tool call error after drain = %v, want nil", err)
+		}
+		if got := sentinelInvocations.Load(); got != 1 {
+			t.Fatalf("sentinel invocations after drain = %d, want 1: the gate must not block forever", got)
+		}
+		if result != sentinelToolResult {
+			t.Fatalf("tool call result after drain = %q, want the sentinel result %q", result, sentinelToolResult)
+		}
+	})
+}
