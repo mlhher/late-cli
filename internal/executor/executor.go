@@ -150,10 +150,14 @@ func ExecuteToolCalls(ctx context.Context, sess *session.Session, toolCalls []cl
 
 // --- Tool Registration ---
 
-// RegisterTools registers the common tool set on a session's registry.
-// If isPlanning is true, it only registers read-only tools and the planning tool.
-// Otherwise, it registers the full set of coding tools.
+// RegisterTools registers the common tool set and available skills on a session's registry.
 func RegisterTools(reg *tool.Registry, enabledTools map[string]bool, role ...string) {
+	RegisterBuiltinTools(reg, enabledTools, role...)
+	RegisterSkillTools(reg)
+}
+
+// RegisterBuiltinTools registers the enabled built-in tools on reg.
+func RegisterBuiltinTools(reg *tool.Registry, enabledTools map[string]bool, role ...string) {
 	if enabledTools == nil {
 		enabledTools = make(map[string]bool)
 	}
@@ -202,9 +206,10 @@ func RegisterTools(reg *tool.Registry, enabledTools map[string]bool, role ...str
 			reg.Register(tool.FinishTodoTool{Todos: &todos, Mu: &mu})
 		}
 	}
+}
 
-	// Register Skills
-	//
+// RegisterSkillTools discovers and registers skill activation and reference tools on reg.
+func RegisterSkillTools(reg *tool.Registry) {
 	// The project-level `.late/skills` directory is only scanned when
 	// project-local loading is enabled (see trust.ProjectLocalDisabled):
 	// a project's skills contribute instructions straight into the model's

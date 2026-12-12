@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"late/internal/client"
 	"late/internal/common"
 	"late/internal/config"
@@ -42,6 +43,7 @@ const (
 	ViewRewind
 	ViewThemes
 	ViewModelPicker
+	ViewSubagents
 )
 
 // Fixed layout heights
@@ -71,6 +73,7 @@ var AvailableCommands = []CommandDef{
 	{Name: "/quit", Description: "Exit the application"},
 	{Name: "/rewind", Description: "Rewind conversation history"},
 	{Name: "/rewind-compose", Description: "Rewind to a prompt and edit it in $EDITOR"},
+	{Name: "/subagents", Description: "Inspect loaded subagents"},
 	{Name: "/themes", Description: "List and switch themes"},
 	{Name: "/timestamps", Description: "Toggle message timestamps"},
 	{Name: "/todos", Description: "Toggle live todo progress pane"},
@@ -85,6 +88,23 @@ type ThemeEntry struct {
 	PluginName string         // plugin that owns the theme
 	ThemeName  string         // bare theme name (matches the JSON "name" field)
 	Glamour    map[string]any // glamour style overrides, merged into base LateTheme
+}
+
+// SubagentEntry is a TUI-side view of a loaded subagent definition used by
+// /subagents, /model, and info-bar model resolution without coupling tui to subagent.
+type SubagentEntry struct {
+	Name            string
+	Description     string
+	Source          string
+	SourcePath      string
+	Async           bool
+	MaxTurns        int
+	Model           string
+	Tools           []string
+	ToolsSpecified  bool
+	DisallowedTools []string
+	SystemPrompt    string
+	BuiltIn         bool
 }
 
 // RenderBlock represents the line bounds of a rendered block in the viewport.
@@ -253,11 +273,17 @@ type Model struct {
 	BootstrapStatus string
 
 	// Model and config info (set from main.go after creation)
-	ModelName    string // Active model name
-	SubagentInfo string // Subagent model/config description, empty if same as main
-	CWD          string // Current working directory, shown in status bar
-	ShowCWD      bool   // Whether to show current working directory in status bar
-	GitBranch    string // Current git branch name, if in a git repo
+	ModelName            string // Active model name
+	SubagentInfo         string // Subagent model/config description, empty if same as main
+	DefaultSubagentModel string // Resolved default subagent model (from late_subagent_model / main fallback)
+	CWD                  string // Current working directory, shown in status bar
+	ShowCWD              bool   // Whether to show current working directory in status bar
+	GitBranch            string // Current git branch name, if in a git repo
+
+	// Subagent inspector & catalog
+	SubagentEntries []SubagentEntry
+	SubagentIndex   int
+	SubagentDetail  bool
 
 	// SafeMode is true when this run ignores every project-local `.late`
 	// source: no project plugins, no project skills, no project MCP
@@ -424,6 +450,117 @@ func (m *Model) SetThemes(themes []ThemeEntry) {
 	copy(m.ThemeEntries, themes)
 	// Reset cursor; pickers start at the top.
 	m.ThemeIndex = 0
+}
+
+// SetSubagents replaces the active subagent catalog surfaced by /subagents and /model.
+func (m *Model) SetSubagents(entries []SubagentEntry) {
+	if len(entries) == 0 {
+		m.SubagentEntries = nil
+		m.SubagentIndex = 0
+		m.SubagentDetail = false
+		return
+	}
+	copied := make([]SubagentEntry, len(entries))
+	for i, e := range entries {
+		if e.Tools != nil {
+			t := make([]string, len(e.Tools))
+			copy(t, e.Tools)
+			e.Tools = t
+		}
+		if e.DisallowedTools != nil {
+			d := make([]string, len(e.DisallowedTools))
+			copy(d, e.DisallowedTools)
+			e.DisallowedTools = d
+		}
+		copied[i] = e
+	}
+	m.SubagentEntries = copied
+	m.SubagentIndex = 0
+	m.SubagentDetail = false
+}
+
+func (m *Model) subagentNames() []string {
+	if len(m.SubagentEntries) == 0 {
+		return []string{"coder", "researcher"}
+	}
+	names := make([]string, len(m.SubagentEntries))
+	for i, e := range m.SubagentEntries {
+		names[i] = e.Name
+	}
+	return names
+}
+
+func (m *Model) findSubagentEntry(name string) (SubagentEntry, bool) {
+	for _, e := range m.SubagentEntries {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return SubagentEntry{}, false
+}
+
+func (m *Model) effectiveSubagentModel(name string) (modelName string, sourceNote string) {
+	if m.AppConfig != nil {
+		if setting, ok := m.AppConfig.GetModelForAgent(name); ok {
+			return setting.Model, "agent_models"
+		}
+	}
+	if entry, ok := m.findSubagentEntry(name); ok && entry.Model != "" {
+		if m.AppConfig != nil {
+			if setting, ok := m.AppConfig.GetModelByRef(entry.Model); ok {
+				return setting.Model, "frontmatter"
+			}
+		}
+		return entry.Model, "frontmatter"
+	}
+	if m.DefaultSubagentModel != "" {
+		return m.DefaultSubagentModel, "default"
+	}
+	if m.AppConfig != nil {
+		resolved := config.ResolveSubagentSettings(m.AppConfig, config.ResolveOpenAISettings(m.AppConfig))
+		if resolved.Model != "" {
+			return resolved.Model, "default"
+		}
+	}
+	return "default", "default"
+}
+
+// FormatSubagentInfo produces the concise SubagentInfo display string from
+// configured per-agent models, frontmatter models, or the default subagent model.
+func (m *Model) FormatSubagentInfo() string {
+	var routed []string
+	for _, name := range m.subagentNames() {
+		if m.AppConfig != nil {
+			if setting, ok := m.AppConfig.GetModelForAgent(name); ok {
+				routed = append(routed, fmt.Sprintf("%s:%s", name, setting.Model))
+				continue
+			}
+		}
+		if entry, ok := m.findSubagentEntry(name); ok && entry.Model != "" {
+			modelLabel := entry.Model
+			if m.AppConfig != nil {
+				if setting, ok := m.AppConfig.GetModelByRef(entry.Model); ok {
+					modelLabel = setting.Model
+				}
+			}
+			routed = append(routed, fmt.Sprintf("%s:%s", name, modelLabel))
+		}
+	}
+	if len(routed) > 0 {
+		const maxListed = 3
+		if len(routed) <= maxListed {
+			return strings.Join(routed, ", ")
+		}
+		return fmt.Sprintf("%s (+%d more)", strings.Join(routed[:maxListed], ", "), len(routed)-maxListed)
+	}
+	if m.DefaultSubagentModel != "" {
+		return m.DefaultSubagentModel
+	}
+	if m.AppConfig != nil {
+		resolved := config.ResolveSubagentSettings(m.AppConfig, config.ResolveOpenAISettings(m.AppConfig))
+		return resolved.Model
+	}
+	return ""
 }
 
 // FindTheme resolves a theme by ID ("plugin:theme") or bare name

@@ -28,6 +28,9 @@ func (t ScriptTool) Name() string {
 	return fmt.Sprintf("skill_%s_%s", t.SkillName, sanitizeToolName(t.ScriptName))
 }
 
+// ToolSource identifies skill script tools for subagent allowlists.
+func (t ScriptTool) ToolSource() string { return "skill" }
+
 func (t ScriptTool) Description() string {
 	return fmt.Sprintf("Execute the '%s' script from the '%s' skill.", t.ScriptName, t.SkillName)
 }
@@ -87,6 +90,9 @@ type ActivateSkillTool struct {
 }
 
 func (t ActivateSkillTool) Name() string { return "activate_skill" }
+
+// ToolSource identifies skill tools for subagent allowlists.
+func (t ActivateSkillTool) ToolSource() string { return "skill" }
 func (t ActivateSkillTool) Description() string {
 	return "Activate a skill by name to see its instructions and enable its scripts as tools."
 }

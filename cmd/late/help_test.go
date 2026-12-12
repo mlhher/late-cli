@@ -14,7 +14,7 @@ func newHelpTestFlagSet(t *testing.T) *flag.FlagSet {
 	t.Helper()
 	fs := flag.NewFlagSet("help-test", flag.ContinueOnError)
 	bools := []string{
-		"help", "version", "continue", "continue-project", "show-cwd", "inject-cwd", "gemma-thinking",
+		"help", "version", "continue", "continue-project", "show-cwd", "inject-cwd", "inject-subagents", "gemma-thinking",
 		"suppress-thinking-words", "save-subagent-histories", "enable-sqz", "auto-switch-view-on-spawn",
 		"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues", "yolo",
 		"enable-images",
@@ -181,6 +181,7 @@ func TestWriteHelpSections(t *testing.T) {
 	for _, want := range []string{
 		"Usage:", "Commands:", "Flags:",
 		"session list [-v]", "session load <id>", "session delete <id>",
+		"subagent list | ls", "subagent show <name>", "subagent init [--project] <name>", "subagent validate",
 		"plugin list | ls", "plugin install | i", "plugin remove | rm | uninstall",
 		"plugin update [<name>]", "worktree create <path> [branch]", "worktree active",
 		"ask-for-user-approval",

@@ -19,7 +19,7 @@ var flagGroups = []struct {
 }{
 	{"General", []string{"help", "version"}, ""},
 	{"Session & startup", []string{"continue", "continue-project", "prompt", "theme", "show-cwd", "vte-compat"}, ""},
-	{"System prompt", []string{"system-prompt", "system-prompt-file", "append-system-prompt", "inject-cwd", "gemma-thinking"}, ""},
+	{"System prompt", []string{"system-prompt", "system-prompt-file", "append-system-prompt", "inject-cwd", "inject-subagents", "gemma-thinking"}, ""},
 	{"Model & streaming", []string{"logit-bias", "suppress-thinking-words", "max-stream-retries", "loop-threshold"}, ""},
 	{"Subagents", []string{"enable-subagents", "limit-orchestrator-as-planner", "subagent-max-turns", "subagent-logit-bias", "save-subagent-histories", "max-async-subagents", "auto-switch-view-on-spawn"}, ""},
 	{"Tools", []string{"use-tools", "enable-bash", "enable-images", "enable-sqz"}, ""},
@@ -38,6 +38,7 @@ func writeHelp(w io.Writer, src *flag.FlagSet) {
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  late [flags]")
 	fmt.Fprintln(w, "  late session <command> [args]")
+	fmt.Fprintln(w, "  late subagent <command> [args]")
 	fmt.Fprintln(w, "  late plugin <command> [args]")
 	fmt.Fprintln(w, "  late worktree <command> [args]")
 	fmt.Fprintln(w)
@@ -45,6 +46,10 @@ func writeHelp(w io.Writer, src *flag.FlagSet) {
 	fmt.Fprintln(w, "  session list [-v]                  List saved sessions (-v for details)")
 	fmt.Fprintln(w, "  session load <id>                  Resume a session in the TUI (exact ID or unique prefix)")
 	fmt.Fprintln(w, "  session delete <id>                Delete a session by ID")
+	fmt.Fprintln(w, "  subagent list | ls                 List active subagents")
+	fmt.Fprintln(w, "  subagent show <name>               Inspect a subagent's config and prompt")
+	fmt.Fprintln(w, "  subagent init [--project] <name>   Create a starter subagent template")
+	fmt.Fprintln(w, "  subagent validate                  Validate discovered subagent files")
 	fmt.Fprintln(w, "  plugin list | ls                   List installed plugins")
 	fmt.Fprintln(w, "  plugin install | i [--project] <source>    Install from npm, git, a local path, or a marketplace name")
 	fmt.Fprintln(w, "  plugin remove | rm | uninstall [--project] <name>   Remove a plugin")

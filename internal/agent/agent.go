@@ -3,18 +3,20 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"late/internal/assets"
 	"late/internal/client"
 	"late/internal/common"
 	"late/internal/executor"
 	"late/internal/orchestrator"
 	"late/internal/session"
+	"late/internal/subagent"
 	"late/internal/tui"
 	"os"
 	"strings"
 )
 
-// NewSubagentOrchestrator creates a new BaseOrchestrator for a subagent.
+// NewSubagentOrchestrator creates a new BaseOrchestrator for a built-in subagent.
+// toolRegistry is the shared subagent tool registry the child inherits
+// non-builtin tools (MCP, external, plugin, skill scripts) from.
 func NewSubagentOrchestrator(
 	c *client.Client,
 	goal string,
@@ -28,20 +30,56 @@ func NewSubagentOrchestrator(
 	saveSubagentHistory bool,
 	parent common.Orchestrator,
 	messenger tui.Messenger,
-	subagentRegistry *common.ToolRegistry,
+	toolRegistry *common.ToolRegistry,
 ) (common.Orchestrator, error) {
-	// 1. Determine System Prompt
-	configs := assets.GetSubagents()
-	var config *assets.SubagentConfig
-	for _, c := range configs {
-		if c.Name == agentType {
-			temp := c
-			config = &temp
-			break
+	return NewSubagentOrchestratorWithRegistry(
+		c,
+		goal,
+		ctxFiles,
+		agentType,
+		enabledTools,
+		injectCWD,
+		gemmaThinking,
+		maxTurns,
+		parentSessionID,
+		saveSubagentHistory,
+		parent,
+		messenger,
+		nil,
+		toolRegistry,
+	)
+}
+
+// NewSubagentOrchestratorWithRegistry creates a new BaseOrchestrator for a subagent
+// resolved from registry (defaulting to built-in specs when registry is nil).
+// Non-builtin tools are inherited from toolRegistry, filtered by the spec.
+func NewSubagentOrchestratorWithRegistry(
+	c *client.Client,
+	goal string,
+	ctxFiles []string,
+	agentType string,
+	enabledTools map[string]bool,
+	injectCWD bool,
+	gemmaThinking bool,
+	maxTurns int,
+	parentSessionID string,
+	saveSubagentHistory bool,
+	parent common.Orchestrator,
+	messenger tui.Messenger,
+	registry *subagent.Registry,
+	toolRegistry *common.ToolRegistry,
+) (common.Orchestrator, error) {
+	// 1. Resolve Subagent Spec
+	if registry == nil {
+		builtIns, err := subagent.BuiltInSpecs()
+		if err != nil {
+			return nil, fmt.Errorf("failed to load built-in subagents: %w", err)
 		}
+		registry = subagent.NewRegistry(builtIns, nil)
 	}
 
-	if config == nil {
+	spec, ok := registry.Get(agentType)
+	if !ok {
 		return nil, fmt.Errorf("unknown agent type: %s", agentType)
 	}
 	if saveSubagentHistory && parentSessionID != "" {
@@ -50,11 +88,7 @@ func NewSubagentOrchestrator(
 		}
 	}
 
-	content, err := assets.PromptsFS.ReadFile(config.PromptFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load embedded subagent prompt: %w", err)
-	}
-	systemPrompt := string(content)
+	systemPrompt := spec.SystemPrompt
 
 	if injectCWD {
 		cwd, err := os.Getwd()
@@ -92,37 +126,67 @@ func NewSubagentOrchestrator(
 	}
 	sess := session.NewSubagentSession(c, subagentHistoryPath, []client.ChatMessage{}, systemPrompt)
 
-	// Inherit all tools from the subagent registry (including MCP tools)
-	if subagentRegistry != nil {
-		for _, t := range subagentRegistry.All() {
-			// Skip subagent spawning and planning tools to prevent recursion/confusion
-			name := t.Name()
-			if name == "spawn_subagent" || name == "spawn_subagents" || name == "batch_spawn_subagents" || name == "write_implementation_plan" ||
-				name == "create_todos" || name == "list_todos" || name == "finish_todo" {
-				continue
-			}
-			sess.Registry.Register(t)
+	// Register strictly capability-scoped built-in tools (global cap AND spec allowlist)
+	builtinNames := []string{"read_file", "write_file", "target_edit", "bash", "search_content", "find_files"}
+	subagentBuiltins := make(map[string]bool, len(builtinNames))
+	builtinSet := make(map[string]bool, len(builtinNames))
+	for _, name := range builtinNames {
+		builtinSet[name] = true
+		globallyEnabled := enabledTools[name]
+		if (name == "search_content" || name == "find_files") && enabledTools["search_tool"] {
+			globallyEnabled = true
+		}
+		if globallyEnabled && spec.AllowsTool(name, "builtin") {
+			subagentBuiltins[name] = true
 		}
 	}
 
-	// Register explicitly allowed tools for the subagent
-	subagentTools := make(map[string]bool)
-	for _, t := range config.AllowedTools {
-		if enabledTools[t] { // only enable if it's also enabled globally
-			subagentTools[t] = true
-		}
-	}
-
-	// Todo tools are orchestrator-only: never register them for subagents,
-	// even if a subagent config lists them in allowed_tools.
-	for _, name := range []string{"create_todos", "list_todos", "finish_todo"} {
-		delete(subagentTools, name)
-	}
-	role := config.Name
+	role := spec.Name
 	if role == "" {
 		role = agentType
 	}
-	executor.RegisterTools(sess.Registry, subagentTools, formatRoleName(role))
+	executor.RegisterBuiltinTools(sess.Registry, subagentBuiltins, formatRoleName(role))
+
+	// Register skills only when permitted by the subagent spec and not globally disabled
+	allowActivate := spec.AllowsTool("activate_skill", "skill")
+	if v, set := enabledTools["activate_skill"]; set && !v {
+		allowActivate = false
+	}
+	allowReadRef := spec.AllowsTool("skill_read_reference", "skill")
+	if v, set := enabledTools["skill_read_reference"]; set && !v {
+		allowReadRef = false
+	}
+	if allowActivate || allowReadRef {
+		executor.RegisterSkillTools(sess.Registry)
+		if !allowActivate {
+			sess.Registry.Unregister("activate_skill")
+		}
+		if !allowReadRef {
+			sess.Registry.Unregister("skill_read_reference")
+		}
+	}
+
+	// Inherit non-builtin tools (MCP, external, plugin, skill scripts) from the
+	// shared subagent tool registry — not the parent's, which lacks them in
+	// planner mode — only when permitted by spec.
+	if toolRegistry != nil {
+		for _, t := range toolRegistry.All() {
+			name := t.Name()
+			if subagent.IsHardBlockedTool(name) {
+				continue
+			}
+			if builtinSet[name] || name == "activate_skill" || name == "skill_read_reference" {
+				continue
+			}
+			origin := ""
+			if o, ok := t.(common.ToolOrigin); ok {
+				origin = o.ToolSource()
+			}
+			if spec.AllowsTool(name, origin) {
+				sess.Registry.Register(t)
+			}
+		}
+	}
 
 	// 3. Construct Initial Context
 	initialMsg := fmt.Sprintf("Goal: %s", goal)

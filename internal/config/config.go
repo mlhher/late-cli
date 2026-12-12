@@ -198,17 +198,17 @@ func defaultConfig() Config {
 	return Config{
 		MaxAsyncSubagents: DefaultMaxAsyncSubagents,
 		EnabledTools: map[string]bool{
-			"read_file":             true,
-			"write_file":            true,
-			"target_edit":           true,
-			"spawn_subagent":        true,
-			"spawn_subagents":       true,
-			"bash":                  true,
-			"search_content":        true,
-			"find_files":            true,
-			"create_todos":          true,
-			"list_todos":            true,
-			"finish_todo":           true,
+			"read_file":       true,
+			"write_file":      true,
+			"target_edit":     true,
+			"spawn_subagent":  true,
+			"spawn_subagents": true,
+			"bash":            true,
+			"search_content":  true,
+			"find_files":      true,
+			"create_todos":    true,
+			"list_todos":      true,
+			"finish_todo":     true,
 		},
 		EnabledExternalTools: map[string]common.ExternalTool{},
 	}
@@ -543,6 +543,15 @@ func (cfg *Config) GetModelForAgent(agentType string) (ModelSetting, bool) {
 	}
 	modelRef, exists := cfg.AgentModels[agentType]
 	if !exists {
+		return ModelSetting{}, false
+	}
+	return cfg.GetModelByRef(modelRef)
+}
+
+// GetModelByRef resolves a model reference (ModelSetting.ID or fallback
+// ModelSetting.Model) against cfg.Models.
+func (cfg *Config) GetModelByRef(modelRef string) (ModelSetting, bool) {
+	if cfg == nil || cfg.Models == nil || modelRef == "" {
 		return ModelSetting{}, false
 	}
 	// Prefer stable IDs so providers exposing the same model name remain

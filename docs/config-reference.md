@@ -213,29 +213,36 @@ at startup and lives in its own file in the same config directory.
 ### The problem
 
 When Late is opened in a folder that contains a `.late` directory, that
-directory holds project-local extensions — plugins, skills, MCP servers, and
-approval allowlists. Loading them can execute arbitrary code from that
-repository. Historically this happened automatically and without warning:
+directory holds project-local extensions — plugins, skills, subagents, MCP
+servers, and approval allowlists. Loading them can execute arbitrary code
+from that repository. Historically this happened automatically and without warning:
 opening an untrusted checkout was enough to run whatever it shipped.
 
 ### The gate
 
 On first opening a folder whose `.late` directory contains something
-actionable (`plugins/`, `skills/`, `mcp_config.json`,
+actionable (`plugins/`, `skills/`, `subagents/`, `mcp_config.json`,
 `allowed_commands.json`, or `allowed_tools.json`), Late now shows a
 full-screen security prompt **before** loading anything, offering:
 
 * **Load and trust** — loads the project extensions and remembers the folder
   so it is never asked about again.
 * **Safe mode** — ignores every `.late` source for this run: no project
-  plugins, no project skills, no project MCP servers, no project-local
-  approval allowlists. No project code is evaluated, injected, or applied.
+  plugins, no project skills, no project subagents, no project MCP servers,
+  no project-local approval allowlists. No project code is evaluated,
+  injected, or applied.
 * **Quit** — exits Late without loading anything.
 
 Safe mode is the default selection. While safe mode is active the status bar
 shows a `SAFE MODE` indicator for the whole session. Safe mode is
 deliberately **not** remembered, so a safe-mode folder asks again next time;
 use `--safe-mode` for repeatable or scripted use.
+
+Trust is per folder. The one `.late` source read from outside the current
+folder is the git repo root's `.late/subagents/`, so a repository's shared
+subagents also work from its subfolders: those definitions load only when the
+repo root itself is a trusted folder. Otherwise they are skipped with a
+warning naming the root; open Late there once and trust it.
 
 ### The trust store file
 

@@ -73,8 +73,10 @@ func (p *PolicyEngine) Decide(ir ParsedIR) Decision {
 	if hasRisk(ir, ReasonRedirect) {
 		d.IsBlocked = true
 		d.NeedsConfirmation = true
-		d.BlockReason = fmt.Errorf(
-			"Output redirection (>) is blocked. Use `write_file` or `target_edit` to modify files.")
+		// Role-neutral on purpose: ShellTool.WrapError prefixes the
+		// role-specific guidance (use write_file/target_edit, or delegate),
+		// and not every caller has write tools.
+		d.BlockReason = fmt.Errorf("Output redirection (>) is blocked.")
 		return d
 	}
 
