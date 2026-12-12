@@ -40,6 +40,12 @@ type composeFinishedMsg struct {
 	err     error
 }
 
+type rewindComposeFinishedMsg struct {
+	index   int
+	content string
+	err     error
+}
+
 // pluginCommandResultMsg carries the outcome of an asynchronously executed
 // plugin slash-command handler. Handlers run off the TUI update loop (a
 // slow plugin script must not freeze input and rendering), so the result
@@ -433,6 +439,13 @@ func (m Model) updateInternal(msg tea.Msg) (Model, tea.Cmd) {
 		m.Input.CursorEnd()
 		return m, nil
 	}
+	if msg, ok := msg.(rewindComposeFinishedMsg); ok {
+		if msg.err != nil {
+			m.Err = msg.err
+			return m, nil
+		}
+		return m, m.rewindTo(msg.index, msg.content)
+	}
 	if msg, ok := msg.(PluginChangeMsg); ok {
 		m.SetPluginCommands(msg.Commands)
 		m.SetThemes(msg.Themes)
@@ -772,6 +785,72 @@ func (m Model) updateInternal(msg tea.Msg) (Model, tea.Cmd) {
 	return m, tea.Batch(cmd, tiCmd, vpCmd, spCmd, fpCmd, fileIdxCmd)
 }
 
+// composeInEditor stages text in a temp file and opens it in the user's
+// editor ($EDITOR, falling back to "vi"). done builds the completion
+// message: it receives (err, "") when the editor process fails or the file
+// cannot be read back, and (nil, content) with the file's contents trailing
+// CR/LF stripped on success. The temp file is removed when the editor exits.
+// Returns (nil, err) when the temp file cannot be created or written, so no
+// editor is launched against a missing file.
+func composeInEditor(text string, done func(error, string) tea.Msg) (tea.Cmd, error) {
+	tempFile, err := os.CreateTemp("", "late-compose-*.md")
+	if err != nil {
+		return nil, err
+	}
+
+	if text != "" {
+		if _, err := tempFile.Write([]byte(text)); err != nil {
+			tempFile.Close()
+			os.Remove(tempFile.Name())
+			return nil, err
+		}
+	}
+	tempFile.Close()
+
+	editor := os.Getenv("EDITOR")
+	if editor == "" {
+		editor = "vi"
+	}
+
+	c := exec.Command(editor, tempFile.Name())
+
+	return tea.ExecProcess(c, func(err error) tea.Msg {
+		defer os.Remove(tempFile.Name())
+		if err != nil {
+			return done(err, "")
+		}
+		data, err := os.ReadFile(tempFile.Name())
+		if err != nil {
+			return done(err, "")
+		}
+		return done(nil, strings.TrimRight(string(data), "\r\n"))
+	}), nil
+}
+
+// rewindEntriesFromHistory builds the rewind picker's entries from a
+// conversation history: one entry per user message, indexed by its position
+// in the history. Messages whose content is empty in both UI and raw form
+// and that carry no attached files are skipped.
+func rewindEntriesFromHistory(history []client.ChatMessage) []RewindEntry {
+	var entries []RewindEntry
+	for idx, msg := range history {
+		if msg.Role == "user" {
+			content := strings.TrimSpace(msg.Content.UIString())
+			if content == "" {
+				content = strings.TrimSpace(msg.Content.String())
+			}
+			if content == "" && len(msg.AttachedFiles) == 0 {
+				continue
+			}
+			entries = append(entries, RewindEntry{
+				Index:   idx,
+				Content: content,
+			})
+		}
+	}
+	return entries
+}
+
 func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
@@ -1011,6 +1090,16 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 			case "enter":
 				if m.RewindIndex >= 0 && m.RewindIndex < len(m.RewindEntries) {
 					entry := m.RewindEntries[m.RewindIndex]
+					if m.RewindCompose {
+						cmd, err := composeInEditor(entry.Content, func(err error, content string) tea.Msg {
+							return rewindComposeFinishedMsg{index: entry.Index, content: content, err: err}
+						})
+						if err != nil {
+							m.Err = err
+							return m, nil
+						}
+						return m, cmd
+					}
 					return m, m.rewindTo(entry.Index, entry.Content)
 				}
 				return m, nil
@@ -1183,47 +1272,19 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 					text := strings.TrimPrefix(input, "/compose")
 					text = strings.TrimSpace(text)
 
-					tempFile, err := os.CreateTemp("", "late-compose-*.md")
+					execCmd, err := composeInEditor(text, func(err error, content string) tea.Msg {
+						return composeFinishedMsg{content: content, err: err}
+					})
 					if err != nil {
 						m.Err = err
 						return m, nil
 					}
-
-					if text != "" {
-						if _, err := tempFile.Write([]byte(text)); err != nil {
-							tempFile.Close()
-							os.Remove(tempFile.Name())
-							m.Err = err
-							return m, nil
-						}
-					}
-					tempFile.Close()
-
-					editor := os.Getenv("EDITOR")
-					if editor == "" {
-						editor = "vi"
-					}
-
-					c := exec.Command(editor, tempFile.Name())
 
 					m.Input.Reset()
 					m.Input.SetValue("")
 					m.ShowAutocomplete = false
 					m.AutocompleteItems = nil
 					m.AutocompleteIndex = 0
-
-					execCmd := tea.ExecProcess(c, func(err error) tea.Msg {
-						defer os.Remove(tempFile.Name())
-						if err != nil {
-							return composeFinishedMsg{err: err}
-						}
-						data, err := os.ReadFile(tempFile.Name())
-						if err != nil {
-							return composeFinishedMsg{err: err}
-						}
-						content := strings.TrimRight(string(data), "\r\n")
-						return composeFinishedMsg{content: content}
-					})
 
 					return m, execCmd
 				}
@@ -1422,23 +1483,7 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 			if cmd == "/rewind" {
 				m.Input.Reset()
 				m.Input.SetValue("")
-				history := m.Focused.History()
-				var entries []RewindEntry
-				for idx, msg := range history {
-					if msg.Role == "user" {
-						content := strings.TrimSpace(msg.Content.UIString())
-						if content == "" {
-							content = strings.TrimSpace(msg.Content.String())
-						}
-						if content == "" && len(msg.AttachedFiles) == 0 {
-							continue
-						}
-						entries = append(entries, RewindEntry{
-							Index:   idx,
-							Content: content,
-						})
-					}
-				}
+				entries := rewindEntriesFromHistory(m.Focused.History())
 				if len(entries) == 0 {
 					m.ToastMessage = "no messages to rewind to"
 					m.ToastWarning = false
@@ -1451,6 +1496,31 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 				}
 				m.RewindEntries = entries
 				m.RewindIndex = len(entries) - 1 // Default to last user message
+				m.RewindCompose = false
+				m.Mode = ViewRewind
+				m.updateViewport()
+				return m, nil
+			}
+			if cmd == "/rewind-compose" {
+				m.Input.Reset()
+				m.Input.SetValue("")
+				if s := m.GetAgentState(m.Focused.ID()); s.State != StateIdle && s.State != StateContextWarning {
+					return m, m.toast("wait until the agent is idle to rewind", true)
+				}
+				entries := rewindEntriesFromHistory(m.Focused.History())
+				if len(entries) == 0 {
+					m.ToastMessage = "no messages to rewind to"
+					m.ToastWarning = false
+					m.ToastExpireTime = time.Now().UnixMilli() + 3000
+					clearCmd := tea.Tick(3*time.Second, func(t time.Time) tea.Msg {
+						return clearToastMsg{}
+					})
+					m.updateViewport()
+					return m, clearCmd
+				}
+				m.RewindEntries = entries
+				m.RewindIndex = len(entries) - 1 // Default to last user message
+				m.RewindCompose = true
 				m.Mode = ViewRewind
 				m.updateViewport()
 				return m, nil
