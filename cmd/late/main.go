@@ -376,7 +376,7 @@ func main() {
 		systemPrompt = common.ApplyOptionalSection(systemPrompt, "default", !*limitPlannerReq)
 	}
 
-	systemPrompt = injectSubagentsSection(systemPrompt, subagentRegistry.FormatOrchestratorSection(), *injectSubagentsReq)
+	systemPrompt = injectSubagentsSection(systemPrompt, subagentRegistry.FormatOrchestratorSection(), *injectSubagentsReq && enableSubagents && *useToolsReq)
 	systemPrompt = common.ReplacePlaceholders(systemPrompt, map[string]string{
 		"${{MAX_ASYNC_SUBAGENTS}}": fmt.Sprintf("%d", maxAsyncSubagents),
 	})
