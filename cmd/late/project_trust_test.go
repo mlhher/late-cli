@@ -355,6 +355,7 @@ func TestHasActionableProjectLocalEntries(t *testing.T) {
 		{name: "build cache only", entries: []string{"build-hash"}, want: false},
 		{name: "plugins directory", entries: []string{"plugins/"}, want: true},
 		{name: "skills directory", entries: []string{"skills/"}, want: true},
+		{name: "subagents directory", entries: []string{"subagents/"}, want: true},
 		{name: "mcp config", entries: []string{"mcp_config.json"}, want: true},
 		{name: "allowed commands", entries: []string{"allowed_commands.json"}, want: true},
 		{name: "allowed tools", entries: []string{"allowed_tools.json"}, want: true},

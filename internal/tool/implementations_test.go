@@ -815,13 +815,37 @@ func TestBashTool_WrapError(t *testing.T) {
 		t.Errorf("Expected WrapError for cd command to return original error %q, got %q", cdErr.Error(), wrappedCdErr.Error())
 	}
 
-	// Test non-cd error wrapping for non-coder orchestrator
+	// Orchestrator without a spawn tool: no way to change files, so no delegation advice.
 	otherErr := fmt.Errorf("some other error")
 	ctx := context.WithValue(context.Background(), common.OrchestratorIDKey, "planner")
 	wrappedOtherErr := tool.WrapError(ctx, otherErr)
-	expectedOtherStr := "You are an architect/planner agent. You cannot write files. To modify files, you must delegate to a coder subagent. some other error"
+	expectedOtherStr := "File writes are not available to you in this session. some other error"
 	if wrappedOtherErr.Error() != expectedOtherStr {
 		t.Errorf("Expected wrapped non-cd error to match %q, got %q", expectedOtherStr, wrappedOtherErr.Error())
+	}
+
+	// Orchestrator with a spawn tool: delegate via that tool.
+	spawner := ShellTool{Role: "Orchestrator", SpawnTool: "spawn_subagents"}
+	wrappedSpawnErr := spawner.WrapError(ctx, otherErr)
+	expectedSpawnStr := "You cannot write files directly. To change files, delegate to a subagent via `spawn_subagents`. some other error"
+	if wrappedSpawnErr.Error() != expectedSpawnStr {
+		t.Errorf("Expected spawn-tool guidance %q, got %q", expectedSpawnStr, wrappedSpawnErr.Error())
+	}
+
+	// Custom write-capable subagent should get write_file/target_edit guidance, not planner error.
+	writeSubagent := ShellTool{HasWriteTools: true, Role: "DocWriter"}
+	docCtx := context.WithValue(context.Background(), common.OrchestratorIDKey, "doc-writer-subagent-0")
+	wrappedWriteErr := writeSubagent.WrapError(docCtx, otherErr)
+	if !strings.Contains(wrappedWriteErr.Error(), "write_file") || strings.Contains(wrappedWriteErr.Error(), "architect/planner") {
+		t.Errorf("expected write-tool guidance for DocWriter, got %q", wrappedWriteErr.Error())
+	}
+
+	// Custom read-only subagent should get role-specific read-only error.
+	readOnlySubagent := ShellTool{HasWriteTools: false, Role: "Reviewer"}
+	revCtx := context.WithValue(context.Background(), common.OrchestratorIDKey, "reviewer-subagent-0")
+	wrappedReadErr := readOnlySubagent.WrapError(revCtx, otherErr)
+	if !strings.Contains(wrappedReadErr.Error(), "forbidden in your current role as Reviewer") {
+		t.Errorf("expected Reviewer read-only guidance, got %q", wrappedReadErr.Error())
 	}
 }
 
@@ -862,6 +886,19 @@ func TestShellTool_Description(t *testing.T) {
 			if strings.Contains(desc, forbidden) {
 				t.Errorf("did not expect %q when HasWriteTools is false, got %q", forbidden, desc)
 			}
+		}
+	})
+
+	t.Run("delegation hint only with a spawn tool and no write tools", func(t *testing.T) {
+		hint := "delegate to a subagent via `spawn_subagent`"
+		if desc := (ShellTool{Role: "Orchestrator", SpawnTool: "spawn_subagent"}).Description(); !strings.Contains(desc, hint) {
+			t.Errorf("expected delegation hint, got %q", desc)
+		}
+		if desc := (ShellTool{Role: "Orchestrator"}).Description(); strings.Contains(desc, "delegate") {
+			t.Errorf("did not expect delegation hint without a spawn tool, got %q", desc)
+		}
+		if desc := (ShellTool{HasWriteTools: true, SpawnTool: "spawn_subagent"}).Description(); strings.Contains(desc, "delegate") {
+			t.Errorf("did not expect delegation hint with write tools, got %q", desc)
 		}
 	})
 

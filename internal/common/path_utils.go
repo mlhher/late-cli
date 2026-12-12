@@ -29,3 +29,11 @@ func LatePluginsDir() (string, error) {
 func LateProjectPluginsDir() string {
 	return pathutil.LateProjectPluginsDir()
 }
+
+func LateSubagentsDir() (string, error) {
+	return pathutil.LateSubagentsDir()
+}
+
+func LateProjectSubagentsDir() string {
+	return pathutil.LateProjectSubagentsDir()
+}

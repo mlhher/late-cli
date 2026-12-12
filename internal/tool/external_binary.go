@@ -26,6 +26,9 @@ type externalBinaryArgs struct {
 
 func (t ExternalBinaryTool) Name() string { return t.name }
 
+// ToolSource identifies configured external binary tools for subagent allowlists.
+func (t ExternalBinaryTool) ToolSource() string { return "external" }
+
 func (t ExternalBinaryTool) Description() string {
 	if strings.TrimSpace(t.description) != "" {
 		return t.description

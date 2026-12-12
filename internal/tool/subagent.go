@@ -7,13 +7,51 @@ import (
 	"strings"
 	"sync"
 
-	"late/internal/assets"
+	"late/internal/subagent"
 )
 
 type SubagentRunner func(ctx context.Context, goal string, ctxFiles []string, agentType string) (string, error)
 
+func builtInSpecsFallback() []subagent.Spec {
+	specs, err := subagent.BuiltInSpecs()
+	if err != nil {
+		return nil
+	}
+	return specs
+}
+
+func formatAgentTypeDescription(configs []subagent.Spec, includeSyncNote bool) string {
+	var descriptions []string
+	var syncOnlyNames []string
+	for _, c := range configs {
+		if c.Description != "" {
+			descriptions = append(descriptions, fmt.Sprintf("- %s: %s", c.Name, c.Description))
+		}
+		if !c.Async {
+			syncOnlyNames = append(syncOnlyNames, c.Name)
+		}
+	}
+
+	desc := "The type of subagent to spawn."
+	if len(descriptions) > 0 {
+		desc += "\n" + strings.Join(descriptions, "\n")
+	}
+	if includeSyncNote && len(syncOnlyNames) > 0 {
+		desc += "\nNote: " + strings.Join(syncOnlyNames, ", ") + " run sequentially rather than concurrently."
+	}
+	return desc
+}
+
 type SpawnSubagentTool struct {
-	Runner SubagentRunner
+	Runner    SubagentRunner
+	Subagents func() []subagent.Spec
+}
+
+func (t SpawnSubagentTool) subagents() []subagent.Spec {
+	if t.Subagents != nil {
+		return t.Subagents()
+	}
+	return builtInSpecsFallback()
 }
 
 func (t SpawnSubagentTool) Name() string { return "spawn_subagent" }
@@ -21,36 +59,35 @@ func (t SpawnSubagentTool) Description() string {
 	return "Spawn a specialist subagent to perform a complex task. Use this when you need to isolate a task, such as researching a topic or writing a specific module."
 }
 func (t SpawnSubagentTool) Parameters() json.RawMessage {
-	configs := assets.GetSubagents()
-	var enums []string
-	var descriptions []string
+	configs := t.subagents()
+	enums := make([]string, 0, len(configs))
 	for _, c := range configs {
-		enums = append(enums, fmt.Sprintf(`"%s"`, c.Name))
-		descriptions = append(descriptions, c.Description)
+		enums = append(enums, c.Name)
 	}
 
-	enumStr := strings.Join(enums, ", ")
-	descStr := strings.Join(descriptions, " ")
-
-	paramStr := fmt.Sprintf(`{
+	schema := map[string]any{
 		"type": "object",
-		"properties": {
-			"goal": { "type": "string", "description": "The specific goal or instruction for the subagent" },
-			"ctx_files": { 
-				"type": "array", 
-				"items": { "type": "string" },
-				"description": "List of file paths to provide as context to the subagent" 
+		"properties": map[string]any{
+			"goal": map[string]any{
+				"type":        "string",
+				"description": "The specific goal or instruction for the subagent",
 			},
-			"agent_type": { 
-				"type": "string", 
-				"enum": [%s],
-				"description": "The type of subagent to spawn. %s"
-			}
+			"ctx_files": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "List of file paths to provide as context to the subagent",
+			},
+			"agent_type": map[string]any{
+				"type":        "string",
+				"enum":        enums,
+				"description": formatAgentTypeDescription(configs, false),
+			},
 		},
-		"required": ["goal", "agent_type"]
-	}`, enumStr, descStr)
+		"required": []string{"goal", "agent_type"},
+	}
 
-	return json.RawMessage(paramStr)
+	b, _ := json.Marshal(schema)
+	return json.RawMessage(b)
 }
 
 func (t SpawnSubagentTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
@@ -89,15 +126,15 @@ type SubagentTask struct {
 type SpawnSubagentsTool struct {
 	Runner        SubagentRunner
 	MaxConcurrent int
-	// Subagents optionally overrides assets.GetSubagents for tests.
-	Subagents func() []assets.SubagentConfig
+	// Subagents optionally overrides the default built-in subagent list.
+	Subagents func() []subagent.Spec
 }
 
-func (t SpawnSubagentsTool) subagents() []assets.SubagentConfig {
+func (t SpawnSubagentsTool) subagents() []subagent.Spec {
 	if t.Subagents != nil {
 		return t.Subagents()
 	}
-	return assets.GetSubagents()
+	return builtInSpecsFallback()
 }
 
 func (t SpawnSubagentsTool) maxLimit() int {
@@ -128,25 +165,11 @@ func (t SpawnSubagentsTool) Description() string {
 func (t SpawnSubagentsTool) Parameters() json.RawMessage {
 	configs := t.subagents()
 	enums := make([]string, 0, len(configs))
-	var descriptions []string
-	var syncOnlyNames []string
 	for _, c := range configs {
 		enums = append(enums, c.Name)
-		if c.Description != "" {
-			descriptions = append(descriptions, c.Description)
-		}
-		if !c.Async {
-			syncOnlyNames = append(syncOnlyNames, c.Name)
-		}
 	}
 
-	agentTypeDesc := "The type of subagent to spawn."
-	if len(descriptions) > 0 {
-		agentTypeDesc += " " + strings.Join(descriptions, " ")
-	}
-	if len(syncOnlyNames) > 0 {
-		agentTypeDesc += " Note: " + strings.Join(syncOnlyNames, ", ") + " run sequentially rather than concurrently."
-	}
+	agentTypeDesc := formatAgentTypeDescription(configs, true)
 
 	maxLimit := t.maxLimit()
 	schema := map[string]any{
@@ -202,7 +225,7 @@ func (t SpawnSubagentsTool) Execute(ctx context.Context, args json.RawMessage) (
 	}
 
 	configs := t.subagents()
-	knownMap := make(map[string]assets.SubagentConfig, len(configs))
+	knownMap := make(map[string]subagent.Spec, len(configs))
 	knownNames := make([]string, 0, len(configs))
 	for _, c := range configs {
 		knownMap[c.Name] = c

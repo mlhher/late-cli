@@ -25,6 +25,7 @@ import (
 	"late/internal/plugin"
 	"late/internal/session"
 	"late/internal/skill"
+	"late/internal/subagent"
 	"late/internal/tool"
 )
 
@@ -287,6 +288,58 @@ func TestDeriveEffectiveSessionID(t *testing.T) {
 	}
 }
 
+func TestRegisterSpawnToolPointsBashAtSpawnTool(t *testing.T) {
+	enabledTools := map[string]bool{"bash": true, "read_file": true}
+	for _, tc := range []struct {
+		batch bool
+		want  string
+	}{{false, "spawn_subagent"}, {true, "spawn_subagents"}} {
+		c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+		sess, _, _ := buildRegistries(c, "", nil, "", false, enabledTools, nil, nil, nil, false)
+		registerSpawnTool(sess, true, false, tc.batch, tool.SpawnSubagentTool{}, tool.SpawnSubagentsTool{})
+		sh, ok := sess.Registry.Get("bash").(*tool.ShellTool)
+		if !ok {
+			t.Fatalf("batch=%v: bash not registered as *tool.ShellTool", tc.batch)
+		}
+		if sh.SpawnTool != tc.want {
+			t.Errorf("batch=%v: SpawnTool = %q, want %q", tc.batch, sh.SpawnTool, tc.want)
+		}
+	}
+
+	// Subagents off: no spawn tool, so no delegation hint.
+	c := client.NewClient(client.Config{BaseURL: "http://localhost:0"})
+	sess, _, _ := buildRegistries(c, "", nil, "", false, enabledTools, nil, nil, nil, false)
+	registerSpawnTool(sess, false, false, false, tool.SpawnSubagentTool{}, tool.SpawnSubagentsTool{})
+	if sh, ok := sess.Registry.Get("bash").(*tool.ShellTool); !ok || sh.SpawnTool != "" {
+		t.Errorf("expected bash without SpawnTool when subagents are off, got %+v", sh)
+	}
+}
+
+func TestInjectSubagentsSection(t *testing.T) {
+	roster := "- `coder` (async): Writes code.\n- `researcher` (async): Reads code."
+	section := "## Available Subagents\n" + roster
+	tests := []struct {
+		name    string
+		prompt  string
+		enabled bool
+		want    string
+	}{
+		{"built-in placeholder replaced in place", "A\n\n${{SUBAGENTS}}\n\nB", true, "A\n\n" + section + "\n\nB"},
+		{"custom prompt gets it appended", "You are a helpful assistant.", true, "You are a helpful assistant.\n\n" + section + "\n"},
+		{"custom prompt trailing newlines trimmed", "Hi\n\n\n", true, "Hi\n\n" + section + "\n"},
+		{"empty prompt", "", true, section + "\n"},
+		{"disabled removes placeholder", "A\n\n${{SUBAGENTS}}\n\nB", false, "A\n\n\n\nB"},
+		{"disabled leaves custom prompt alone", "You are a helpful assistant.", false, "You are a helpful assistant."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := injectSubagentsSection(tt.prompt, roster, tt.enabled); got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestValidateSuppressThinkingWords(t *testing.T) {
 	tests := []struct {
 		name                  string
@@ -387,22 +440,37 @@ func TestValidateSuppressThinkingWords(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateSuppressThinkingWords(tt.suppressThinkingWords, tt.orchestratorModel, tt.subagentModel, tt.appConfig)
+			err := validateSuppressThinkingWords(tt.suppressThinkingWords, tt.orchestratorModel, tt.subagentModel, tt.appConfig, nil)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("validateSuppressThinkingWords() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
+
+	t.Run("custom subagent frontmatter model mismatch fails", func(t *testing.T) {
+		reg := subagent.NewRegistry([]subagent.Spec{
+			{Name: "reviewer", Description: "Reviews", Model: "fast", SystemPrompt: "Review"},
+		}, nil)
+		cfg := &appconfig.Config{
+			Models: []appconfig.ModelSetting{
+				{ID: "fast", Model: "model-b"},
+			},
+		}
+		if err := validateSuppressThinkingWords(true, "model-a", "model-a", cfg, reg); err == nil {
+			t.Errorf("expected mismatch error for custom subagent frontmatter model")
+		}
+	})
 }
 
-// allSubagentsRoutedConfig routes the orchestrator and every embedded
+// allSubagentsRoutedConfig routes the orchestrator and every built-in
 // subagent through agent_models to model, as in an agent_models-only setup.
 func allSubagentsRoutedConfig(model string) *appconfig.Config {
 	cfg := &appconfig.Config{
 		Models:      []appconfig.ModelSetting{{ID: "routed", Model: model}},
 		AgentModels: map[string]string{"orchestrator": "routed"},
 	}
-	for _, sub := range assets.GetSubagents() {
+	builtIns, _ := subagent.BuiltInSpecs()
+	for _, sub := range builtIns {
 		cfg.AgentModels[sub.Name] = "routed"
 	}
 	return cfg
@@ -507,6 +575,10 @@ func (f fakeTool) Execute(ctx context.Context, args json.RawMessage) (string, er
 }
 func (f fakeTool) RequiresConfirmation(args json.RawMessage) bool { return false }
 func (f fakeTool) CallString(args json.RawMessage) string         { return "" }
+
+// ToolSource mirrors mcp.ToolAdapter: fakeTool stands in for MCP tools, which
+// subagent allowlists match through the `mcp:` origin.
+func (f fakeTool) ToolSource() string { return "mcp" }
 
 func discoveredSkillTools(t *testing.T) map[string]bool {
 	t.Helper()

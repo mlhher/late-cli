@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"late/internal/assets"
+	"late/internal/subagent"
 )
 
 func TestSpawnSubagentsTool_Schema(t *testing.T) {
@@ -76,7 +76,8 @@ func TestSpawnSubagentsTool_Schema(t *testing.T) {
 	}
 
 	agentDesc := schema.Properties.Subagents.Items.Properties.AgentType.Description
-	if !strings.Contains(agentDesc, "'coder' for writing/modifying code.") || !strings.Contains(agentDesc, "'researcher' for codebase analysis.") {
+	if !strings.Contains(agentDesc, "- coder: Writing and modifying code, running builds and tests.") ||
+		!strings.Contains(agentDesc, "- researcher: Read-only codebase exploration and analysis.") {
 		t.Errorf("expected agent_type description to include subagent descriptions, got: %s", agentDesc)
 	}
 	if strings.Contains(agentDesc, "cannot run concurrently") || strings.Contains(agentDesc, "async capabilities") {
@@ -84,11 +85,41 @@ func TestSpawnSubagentsTool_Schema(t *testing.T) {
 	}
 }
 
+func TestSpawnSubagentTool_SchemaEscapingAndInjection(t *testing.T) {
+	st := SpawnSubagentTool{
+		Subagents: func() []subagent.Spec {
+			return []subagent.Spec{
+				{Name: "coder", Description: `Edits "quoted" files` + "\nwith newlines", Async: true},
+				{Name: "reviewer", Description: "Audits diffs", Async: false},
+			}
+		},
+	}
+
+	params := st.Parameters()
+	var schema struct {
+		Properties struct {
+			AgentType struct {
+				Enum        []string `json:"enum"`
+				Description string   `json:"description"`
+			} `json:"agent_type"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(params, &schema); err != nil {
+		t.Fatalf("failed to parse SpawnSubagentTool JSON schema: %v\nraw: %s", err, string(params))
+	}
+	if len(schema.Properties.AgentType.Enum) != 2 || schema.Properties.AgentType.Enum[0] != "coder" || schema.Properties.AgentType.Enum[1] != "reviewer" {
+		t.Fatalf("unexpected enum: %v", schema.Properties.AgentType.Enum)
+	}
+	if !strings.Contains(schema.Properties.AgentType.Description, `- coder: Edits "quoted" files`) {
+		t.Errorf("unexpected description: %q", schema.Properties.AgentType.Description)
+	}
+}
+
 func TestSpawnSubagentsTool_SchemaWithSyncOnlyAgent(t *testing.T) {
 	tool := SpawnSubagentsTool{
 		MaxConcurrent: 4,
-		Subagents: func() []assets.SubagentConfig {
-			return []assets.SubagentConfig{
+		Subagents: func() []subagent.Spec {
+			return []subagent.Spec{
 				{Name: "coder", Description: `'coder' for "fast" edits.`, Async: true},
 				{Name: "browser", Description: "'browser' for exclusive UI sessions.", Async: false},
 			}
@@ -268,8 +299,8 @@ func TestSpawnSubagentsTool_MixedAsyncAndSync(t *testing.T) {
 
 	tool := SpawnSubagentsTool{
 		MaxConcurrent: 4,
-		Subagents: func() []assets.SubagentConfig {
-			return []assets.SubagentConfig{
+		Subagents: func() []subagent.Spec {
+			return []subagent.Spec{
 				{Name: "coder", Description: "coder", Async: true},
 				{Name: "syncer", Description: "syncer", Async: false},
 			}

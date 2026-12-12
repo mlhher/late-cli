@@ -17,6 +17,13 @@ type Tool interface {
 	CallString(args json.RawMessage) string
 }
 
+// ToolOrigin optionally reports where a registered tool originated so
+// subagent allowlists (e.g. "mcp:*", "plugin:*", "external:*", "skills")
+// match reliably.
+type ToolOrigin interface {
+	ToolSource() string // "builtin", "mcp", "plugin", "external", "skill"
+}
+
 // ToolRegistry stores available tools.
 //
 // It is safe for concurrent use: tool registration and lookups can occur

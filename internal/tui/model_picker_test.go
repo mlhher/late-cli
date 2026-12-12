@@ -245,3 +245,69 @@ func TestModelPickerEmptyStateExplainsDegradedConfig(t *testing.T) {
 		t.Fatalf("degraded config shown as an empty config:\n%s", plain)
 	}
 }
+
+func TestModelPickerIncludesCustomSubagentsAndScrolls(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv("HOME", configHome)
+	t.Setenv("APPDATA", configHome)
+
+	lateConfigDir, err := pathutil.LateConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(lateConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Models: []config.ModelSetting{
+			{ID: "fast", URL: "https://fast.example/v1", Model: "qwen-fast"},
+		},
+	}
+	m := NewModel(&mockOrchestrator{}, nil, cfg)
+	m.SetSize(100, 14) // Small height so scrolling triggers when many agents exist
+
+	entries := []SubagentEntry{
+		{Name: "coder"},
+		{Name: "researcher"},
+		{Name: "api-reviewer"},
+		{Name: "db-migrator"},
+		{Name: "docs-writer"},
+		{Name: "perf-auditor"},
+		{Name: "security-scanner"},
+		{Name: "ui-tester"},
+	}
+	m.SetSubagents(entries)
+
+	m.Input.SetValue("/model")
+	m, _ = m.updateChat(mockKey{code: '\r', text: "enter"})
+	if m.Mode != ViewModelPicker {
+		t.Fatalf("mode = %v, want ViewModelPicker", m.Mode)
+	}
+	if len(m.ModelPickerAgents) != len(entries)+1 {
+		t.Fatalf("ModelPickerAgents = %v (len %d), want %d", m.ModelPickerAgents, len(m.ModelPickerAgents), len(entries)+1)
+	}
+
+	// Move down to the last custom subagent ("ui-tester") and verify viewport scrolls.
+	for i := 0; i < len(entries); i++ {
+		m, _ = m.updateChat(mockKey{text: "down"})
+	}
+	if m.ModelPickerAgentIndex != len(entries) {
+		t.Fatalf("ModelPickerAgentIndex = %d, want %d", m.ModelPickerAgentIndex, len(entries))
+	}
+	if m.Viewport.YOffset() == 0 {
+		t.Errorf("expected viewport to scroll down for long subagent list, YOffset = 0")
+	}
+
+	// Select "fast" model and save.
+	m, _ = m.updateChat(mockKey{text: "right"})
+	m, _ = m.updateChat(mockKey{code: '\r', text: "enter"})
+
+	if got := cfg.AgentModels["ui-tester"]; got != "fast" {
+		t.Fatalf("cfg.AgentModels[ui-tester] = %q, want fast", got)
+	}
+	if !strings.Contains(m.SubagentInfo, "ui-tester:qwen-fast") {
+		t.Errorf("expected SubagentInfo to include ui-tester:qwen-fast, got %q", m.SubagentInfo)
+	}
+}

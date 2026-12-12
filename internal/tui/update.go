@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"late/internal/assets"
 	"late/internal/client"
 	"late/internal/common"
 	"late/internal/config"
@@ -632,7 +631,7 @@ func (m Model) updateInternal(msg tea.Msg) (Model, tea.Cmd) {
 		}
 	}
 
-	if m.Mode == ViewModelPicker || m.Mode == ViewRewind || m.Mode == ViewCommitLog || m.Mode == ViewHelp {
+	if m.Mode == ViewModelPicker || m.Mode == ViewRewind || m.Mode == ViewCommitLog || m.Mode == ViewHelp || m.Mode == ViewSubagents {
 		forwardToInput = false
 	}
 
@@ -908,16 +907,74 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 			return m, nil
 		}
 
+		// Subagents inspector view key handling
+		if m.Mode == ViewSubagents {
+			if m.SubagentDetail {
+				switch msg.String() {
+				case "esc", "enter", "backspace", "left", "q":
+					m.SubagentDetail = false
+					m.Viewport.GotoTop()
+					m.updateViewport()
+					m.ensureSubagentRowVisible()
+					return m, nil
+				case "up", "k":
+					m.Viewport.SetYOffset(max(0, m.Viewport.YOffset()-1))
+					return m, nil
+				case "down", "j":
+					m.Viewport.SetYOffset(m.Viewport.YOffset() + 1)
+					return m, nil
+				case "pgup", "b":
+					m.Viewport.PageUp()
+					return m, nil
+				case "pgdown", " ", "f":
+					m.Viewport.PageDown()
+					return m, nil
+				}
+				return m, nil
+			}
+			switch msg.String() {
+			case "up", "k":
+				if len(m.SubagentEntries) > 0 {
+					m.SubagentIndex = max(0, m.SubagentIndex-1)
+					m.updateViewport()
+					m.ensureSubagentRowVisible()
+				}
+				return m, nil
+			case "down", "j":
+				if len(m.SubagentEntries) > 0 {
+					m.SubagentIndex = min(len(m.SubagentEntries)-1, m.SubagentIndex+1)
+					m.updateViewport()
+					m.ensureSubagentRowVisible()
+				}
+				return m, nil
+			case "enter", "right":
+				if len(m.SubagentEntries) > 0 {
+					m.SubagentDetail = true
+					m.Viewport.GotoTop()
+					m.updateViewport()
+				}
+				return m, nil
+			case "esc", "q":
+				m.Mode = ViewChat
+				focusedState.RenderedHistory = nil
+				m.updateViewport()
+				return m, nil
+			}
+			return m, nil
+		}
+
 		// Model picker view key handling
 		if m.Mode == ViewModelPicker {
 			switch msg.String() {
 			case "up":
 				m.ModelPickerAgentIndex = max(0, m.ModelPickerAgentIndex-1)
 				m.updateViewport()
+				m.ensureModelPickerRowVisible()
 				return m, nil
 			case "down":
 				m.ModelPickerAgentIndex = min(len(m.ModelPickerAgents)-1, m.ModelPickerAgentIndex+1)
 				m.updateViewport()
+				m.ensureModelPickerRowVisible()
 				return m, nil
 			case "left":
 				if len(m.ModelPickerAgents) > 0 && len(m.ModelPickerModels) > 0 {
@@ -991,18 +1048,7 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 						}
 					}
 
-					var subagentInfos []string
-					for _, sub := range assets.GetSubagents() {
-						if setting, ok := m.AppConfig.GetModelForAgent(sub.Name); ok {
-							subagentInfos = append(subagentInfos, fmt.Sprintf("%s:%s", sub.Name, setting.Model))
-						}
-					}
-					if len(subagentInfos) > 0 {
-						m.SubagentInfo = strings.Join(subagentInfos, ", ")
-					} else {
-						resolvedSubagentConfig := config.ResolveSubagentSettings(m.AppConfig, config.ResolveOpenAISettings(m.AppConfig))
-						m.SubagentInfo = resolvedSubagentConfig.Model
-					}
+					m.SubagentInfo = m.FormatSubagentInfo()
 				}
 
 				m.ToastMessage = "agent models updated"
@@ -1352,10 +1398,7 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 				m.Mode = ViewModelPicker
 
 				// Populate agent types
-				m.ModelPickerAgents = []string{"orchestrator"}
-				for _, sub := range assets.GetSubagents() {
-					m.ModelPickerAgents = append(m.ModelPickerAgents, sub.Name)
-				}
+				m.ModelPickerAgents = append([]string{"orchestrator"}, m.subagentNames()...)
 
 				// Populate stable model references.
 				m.ModelPickerModels = []string{"default"}
@@ -1385,6 +1428,7 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 				}
 
 				focusedState.RenderedHistory = nil
+				m.Viewport.GotoTop()
 				m.updateLayout()
 				return m, nil
 			}
@@ -1478,6 +1522,18 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 				m.RewindIndex = len(entries) - 1 // Default to last user message
 				m.RewindCompose = true
 				m.Mode = ViewRewind
+				m.updateViewport()
+				return m, nil
+			}
+			if cmd == "/subagents" {
+				m.Input.Reset()
+				m.Input.SetValue("")
+				m.ShowAutocomplete = false
+				m.AutocompleteItems = nil
+				m.SubagentIndex = 0
+				m.SubagentDetail = false
+				m.Mode = ViewSubagents
+				m.Viewport.GotoTop()
 				m.updateViewport()
 				return m, nil
 			}

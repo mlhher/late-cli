@@ -903,14 +903,26 @@ func (m *Model) focusedModelInfo() (host, name string) {
 		if setting, ok := m.AppConfig.GetModelForAgent(agentType); ok {
 			return endpointHost(setting.URL), setting.Model
 		}
+		if agentType != "orchestrator" {
+			if entry, ok := m.findSubagentEntry(agentType); ok && entry.Model != "" {
+				if setting, ok := m.AppConfig.GetModelByRef(entry.Model); ok {
+					return endpointHost(setting.URL), setting.Model
+				}
+			}
+		}
 	}
 	openAI := config.ResolveOpenAISettings(m.AppConfig)
 	baseURL := openAI.BaseURL
 	name = m.ModelName
-	if agentType != "orchestrator" && m.SubagentInfo != "" &&
-		!strings.Contains(m.SubagentInfo, ":") && !strings.Contains(m.SubagentInfo, ",") {
-		name = m.SubagentInfo
-		baseURL = config.ResolveSubagentSettings(m.AppConfig, openAI).BaseURL
+	if agentType != "orchestrator" {
+		if m.DefaultSubagentModel != "" {
+			name = m.DefaultSubagentModel
+			baseURL = config.ResolveSubagentSettings(m.AppConfig, openAI).BaseURL
+		} else if m.SubagentInfo != "" &&
+			!strings.Contains(m.SubagentInfo, ":") && !strings.Contains(m.SubagentInfo, ",") {
+			name = m.SubagentInfo
+			baseURL = config.ResolveSubagentSettings(m.AppConfig, openAI).BaseURL
+		}
 	}
 	if name == "" {
 		name = "default"
@@ -959,6 +971,11 @@ func (m *Model) updateViewport() {
 
 	if m.Mode == ViewThemes {
 		m.renderThemeView()
+		return
+	}
+
+	if m.Mode == ViewSubagents {
+		m.renderSubagentsView()
 		return
 	}
 
@@ -1024,6 +1041,7 @@ func (m *Model) updateViewport() {
   **/quit**           Exit Late
   **/rewind**         Time-travel back to previous prompt
   **/rewind-compose** Rewind & edit a prompt in $EDITOR
+  **/subagents**      Inspect loaded subagents
   **/themes**         List and switch themes
 `
 
@@ -1463,6 +1481,241 @@ func displayThemeNameOrNone(id string) string {
 	return id
 }
 
+func (m *Model) ensureSubagentRowVisible() {
+	vh := m.Viewport.Height()
+	if vh <= 0 || m.SubagentDetail || len(m.SubagentEntries) == 0 {
+		return
+	}
+	const headerLines = 4 // top border + header + subtitle + blank line
+	top := headerLines + m.SubagentIndex*2
+	bottom := top + 1
+	yOff := m.Viewport.YOffset()
+	if top < yOff {
+		m.Viewport.SetYOffset(top)
+	} else if bottom >= yOff+vh {
+		m.Viewport.SetYOffset(bottom - vh + 1)
+	}
+}
+
+func (m *Model) ensureModelPickerRowVisible() {
+	vh := m.Viewport.Height()
+	if vh <= 0 || len(m.ModelPickerAgents) == 0 {
+		return
+	}
+	const headerLines = 4 // header + blank + instructions + blank
+	line := headerLines + m.ModelPickerAgentIndex
+	yOff := m.Viewport.YOffset()
+	if line < yOff {
+		m.Viewport.SetYOffset(line)
+	} else if line >= yOff+vh {
+		m.Viewport.SetYOffset(line - vh + 1)
+	}
+}
+
+func formatSubagentToolsSummary(e SubagentEntry) string {
+	if !e.ToolsSpecified {
+		return "default read-only (read_file, search_content, find_files, skills)"
+	}
+	if len(e.Tools) == 0 {
+		return "(none)"
+	}
+	return strings.Join(e.Tools, ", ")
+}
+
+func (m *Model) renderSubagentsView() {
+	s := m.GetAgentState(m.Focused.ID())
+	s.LastTotalContent = ""
+
+	width := m.Viewport.Width()
+	if width < 1 {
+		width = 80
+	}
+	innerWidth := max(20, width-8)
+
+	if len(m.SubagentEntries) > 0 {
+		if m.SubagentIndex >= len(m.SubagentEntries) {
+			m.SubagentIndex = len(m.SubagentEntries) - 1
+		}
+		if m.SubagentIndex < 0 {
+			m.SubagentIndex = 0
+		}
+	} else {
+		m.SubagentIndex = 0
+		m.SubagentDetail = false
+	}
+
+	emptyLine := lipgloss.NewStyle().Background(appBgColor).Width(innerWidth).Render("")
+
+	if m.SubagentDetail && len(m.SubagentEntries) > 0 {
+		entry := m.SubagentEntries[m.SubagentIndex]
+
+		header := lipgloss.NewStyle().
+			Foreground(primaryColor).
+			Background(appBgColor).
+			Bold(true).
+			Padding(0, 1).
+			Width(innerWidth).
+			Render("Subagent: " + entry.Name)
+
+		execMode := "async"
+		if !entry.Async {
+			execMode = "sync"
+		}
+		maxTurnsStr := "default"
+		if entry.MaxTurns > 0 {
+			maxTurnsStr = fmt.Sprintf("%d", entry.MaxTurns)
+		}
+		modelName, modelSrc := m.effectiveSubagentModel(entry.Name)
+		modelLine := fmt.Sprintf("%s (%s)", modelName, modelSrc)
+		if entry.Model != "" && modelSrc == "agent_models" {
+			modelLine = fmt.Sprintf("%s (agent_models override; frontmatter: %s)", modelName, entry.Model)
+		}
+
+		metaStyle := lipgloss.NewStyle().Foreground(subtextColor).Background(appBgColor).Padding(0, 1).Width(innerWidth)
+		labelStyle := lipgloss.NewStyle().Foreground(mutedTextColor).Background(appBgColor)
+		promptStyle := lipgloss.NewStyle().Foreground(textColor).Background(appBgColor).Padding(0, 1).Width(innerWidth)
+
+		var metaRows []string
+		metaRows = append(metaRows, metaStyle.Render(labelStyle.Render("Source:      ")+fmt.Sprintf("%s (%s)", entry.Source, entry.SourcePath)))
+		metaRows = append(metaRows, metaStyle.Render(labelStyle.Render("Execution:   ")+execMode+"   "+labelStyle.Render("Max turns: ")+maxTurnsStr))
+		metaRows = append(metaRows, metaStyle.Render(labelStyle.Render("Model:       ")+modelLine))
+		metaRows = append(metaRows, metaStyle.Render(labelStyle.Render("Tools:       ")+formatSubagentToolsSummary(entry)))
+		if len(entry.DisallowedTools) > 0 {
+			metaRows = append(metaRows, metaStyle.Render(labelStyle.Render("Disallowed:  ")+strings.Join(entry.DisallowedTools, ", ")))
+		}
+		metaRows = append(metaRows, emptyLine)
+		metaRows = append(metaRows, lipgloss.NewStyle().Foreground(primaryColor).Background(appBgColor).Bold(true).Padding(0, 1).Width(innerWidth).Render("System Prompt"))
+
+		wrapWidth := max(12, innerWidth-2)
+		var promptLines []string
+		for _, rawLine := range strings.Split(strings.TrimRight(entry.SystemPrompt, "\r\n"), "\n") {
+			rawLine = strings.TrimRight(rawLine, "\r")
+			wrapped := ansi.Hardwrap(rawLine, wrapWidth, true)
+			for _, wl := range strings.Split(wrapped, "\n") {
+				promptLines = append(promptLines, promptStyle.Render(wl))
+			}
+		}
+
+		footer := lipgloss.NewStyle().
+			Foreground(mutedTextColor).
+			Background(appBgColor).
+			Padding(0, 1).
+			Width(innerWidth).
+			Render("[Esc/Enter] Back to list  ·  [↑/↓] Scroll")
+
+		sections := append([]string{header, emptyLine}, metaRows...)
+		sections = append(sections, promptLines...)
+		sections = append(sections, emptyLine, footer)
+
+		box := modalBoxStyle.
+			Width(max(20, width-2)).
+			Render(lipgloss.JoinVertical(lipgloss.Left, sections...))
+
+		paddedContent := lipgloss.NewStyle().
+			Width(m.Viewport.Width()).
+			Background(appBgColor).
+			Render(box)
+		m.Viewport.SetContent(paddedContent)
+		return
+	}
+
+	header := lipgloss.NewStyle().
+		Foreground(primaryColor).
+		Background(appBgColor).
+		Bold(true).
+		Padding(0, 1).
+		Width(innerWidth).
+		Render(fmt.Sprintf("Subagents (%d loaded)", len(m.SubagentEntries)))
+
+	subtitle := lipgloss.NewStyle().
+		Foreground(subtextColor).
+		Background(appBgColor).
+		Padding(0, 1).
+		Width(innerWidth).
+		Render("↑/↓ select · enter inspect prompt & tools · esc close")
+
+	if len(m.SubagentEntries) == 0 {
+		empty := lipgloss.NewStyle().
+			Foreground(subtextColor).
+			Background(appBgColor).
+			Padding(0, 1).
+			Width(innerWidth).
+			Render("No subagents loaded.")
+		box := modalBoxStyle.
+			Width(max(20, width-2)).
+			Render(lipgloss.JoinVertical(lipgloss.Left, header, subtitle, emptyLine, empty))
+		paddedContent := lipgloss.NewStyle().
+			Width(m.Viewport.Width()).
+			Background(appBgColor).
+			Render(box)
+		m.Viewport.SetContent(paddedContent)
+		return
+	}
+
+	var rows []string
+	for i, e := range m.SubagentEntries {
+		prefix := "  "
+		rowBg := appBgColor
+		nameFg := textColor
+		bold := false
+		if i == m.SubagentIndex {
+			prefix = "▸ "
+			rowBg = userMsgBg
+			nameFg = primaryColor
+			bold = true
+		}
+
+		mode := "async"
+		if !e.Async {
+			mode = "sync"
+		}
+		effModel, _ := m.effectiveSubagentModel(e.Name)
+		line1 := fmt.Sprintf("%s%s  [%s]  %s  model: %s", prefix, e.Name, e.Source, mode, effModel)
+		line2 := ansi.Truncate("    "+e.Description, max(12, innerWidth-2), "…")
+
+		row1 := lipgloss.NewStyle().
+			Foreground(nameFg).
+			Background(rowBg).
+			Bold(bold).
+			Width(innerWidth).
+			Padding(0, 1).
+			Render(line1)
+		row2 := lipgloss.NewStyle().
+			Foreground(subtextColor).
+			Background(rowBg).
+			Width(innerWidth).
+			Padding(0, 1).
+			Render(line2)
+		rows = append(rows, row1+"\n"+row2)
+	}
+
+	current := m.SubagentEntries[m.SubagentIndex]
+	footerText := fmt.Sprintf("Tools: %s  ·  %s", formatSubagentToolsSummary(current), current.SourcePath)
+	footer := lipgloss.NewStyle().
+		Foreground(subtextColor).
+		Background(appBgColor).
+		Padding(0, 1).
+		Width(innerWidth).
+		Render(ansi.Truncate(footerText, max(12, innerWidth-2), "…"))
+
+	box := modalBoxStyle.
+		Width(max(20, width-2)).
+		Render(lipgloss.JoinVertical(lipgloss.Left,
+			header,
+			subtitle,
+			emptyLine,
+			lipgloss.JoinVertical(lipgloss.Left, rows...),
+			emptyLine,
+			footer,
+		))
+
+	paddedContent := lipgloss.NewStyle().
+		Width(m.Viewport.Width()).
+		Background(appBgColor).
+		Render(box)
+	m.Viewport.SetContent(paddedContent)
+}
+
 func (m *Model) renderCommitLogView() {
 	s := m.GetAgentState(m.Focused.ID())
 	s.LastTotalContent = ""
@@ -1659,6 +1912,20 @@ func (m *Model) renderModelPickerView() {
 		// Instructions
 		lines = append(lines, viewEmptyStyle.Render("Use ↑/↓ to choose an agent, and ←/→ to select a model."), "")
 
+		colWidth := 22
+		for _, agentName := range m.ModelPickerAgents {
+			label := agentName
+			if agentName == "orchestrator" {
+				label = "main/orchestrator"
+			}
+			if w := lipgloss.Width("▸ "+label) + 3; w > colWidth {
+				colWidth = w
+			}
+		}
+		if colWidth > 36 {
+			colWidth = 36
+		}
+
 		// Print agents and their models
 		for aIdx, agentName := range m.ModelPickerAgents {
 			agentLabel := agentName
@@ -1676,7 +1943,7 @@ func (m *Model) renderModelPickerView() {
 
 			// Render agent name, right-padded
 			agentNamePart := prefix + agentLabel
-			agentNameStr := fmt.Sprintf("%-22s", agentNamePart)
+			agentNameStr := fmt.Sprintf("%-*s", colWidth, agentNamePart)
 			agentNameRendered := agentStyle.Background(appBgColor).Render(agentNameStr)
 
 			// Build the model choices list for this agent
