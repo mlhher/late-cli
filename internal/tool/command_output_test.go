@@ -132,6 +132,34 @@ func TestOutputCapture_SavedFileIsBounded(t *testing.T) {
 	}
 }
 
+func TestOutputCapture_OldestFilesAreDeletedFirst(t *testing.T) {
+	removeOutputDir()
+	t.Cleanup(removeOutputDir)
+	old := maxOutputDirBytes
+	maxOutputDirBytes = 100000
+	t.Cleanup(func() { maxOutputDirBytes = old })
+
+	// 40,000 bytes each, so only two fit.
+	save := func(char string) string { return capture(strings.Repeat(char, 40000)).path }
+	requireFiles := func(want map[string]bool) {
+		t.Helper()
+		for path, exists := range want {
+			if _, err := os.Stat(path); (err == nil) != exists {
+				t.Errorf("%s: exists = %v, want %v", path, err == nil, exists)
+			}
+		}
+	}
+
+	a, b := save("a"), save("b")
+	requireFiles(map[string]bool{a: true, b: true})
+	if again := save("a"); again != a {
+		t.Fatalf("the same output was saved as %s and %s", a, again)
+	}
+	// b is now the oldest.
+	c := save("c")
+	requireFiles(map[string]bool{a: true, b: false, c: true})
+}
+
 func TestOutputCapture_Binary(t *testing.T) {
 	if got := capture("\x7fEL\x00\x01").text(); got != binaryOutputText {
 		t.Errorf("got %q, want %q", got, binaryOutputText)

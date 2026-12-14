@@ -8,6 +8,7 @@ import (
 	"hash"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"unicode/utf8"
 )
@@ -29,8 +30,13 @@ const (
 	outputNoteLines = 4
 )
 
-// maxSavedOutputBytes bounds the temp file that holds a large output.
-var maxSavedOutputBytes int64 = 64 << 20
+var (
+	// maxSavedOutputBytes bounds the temp file that holds a large output.
+	maxSavedOutputBytes int64 = 64 << 20
+	// maxOutputDirBytes bounds all of them together, because the temp directory
+	// is often in memory. It must be larger than maxSavedOutputBytes.
+	maxOutputDirBytes int64 = 256 << 20
+)
 
 // outputCapture collects command output in bounded memory. Output beyond the
 // limits is written in full to a temp file, and text then returns its start and
@@ -117,9 +123,7 @@ func (c *outputCapture) close() {
 	c.file.Close()
 	c.file = nil
 	name := "output-" + hex.EncodeToString(c.hash.Sum(nil)[:8]) + ".txt"
-	if path := filepath.Join(filepath.Dir(c.path), name); os.Rename(c.path, path) == nil {
-		c.path = path
-	}
+	c.path = keepOutputFile(c.path, name, c.saved)
 }
 
 func (c *outputCapture) binary() bool { return IsBinary(c.head) }
@@ -265,7 +269,13 @@ func formatBytes(n int64) string {
 // created on first use and removed by CleanupCommands.
 var outputDir struct {
 	sync.Mutex
+	path  string
+	files []savedOutput // finished files, oldest first
+}
+
+type savedOutput struct {
 	path string
+	size int64
 }
 
 func newOutputFile() (*os.File, error) {
@@ -287,11 +297,38 @@ func newOutputFile() (*os.File, error) {
 	return os.CreateTemp(dir, pattern)
 }
 
+// keepOutputFile gives a finished file its final name and returns its path. It
+// then deletes the oldest files until the rest fit into maxOutputDirBytes.
+func keepOutputFile(path, name string, size int64) string {
+	outputDir.Lock()
+	defer outputDir.Unlock()
+
+	if final := filepath.Join(filepath.Dir(path), name); os.Rename(path, final) == nil {
+		path = final
+	}
+	// The same output again replaces its earlier file and counts as new.
+	files := slices.DeleteFunc(outputDir.files, func(f savedOutput) bool { return f.path == path })
+	files = append(files, savedOutput{path, size})
+
+	var total int64
+	for _, f := range files {
+		total += f.size
+	}
+	for total > maxOutputDirBytes && len(files) > 1 {
+		_ = os.Remove(files[0].path)
+		total -= files[0].size
+		files = files[1:]
+	}
+	outputDir.files = files
+	return path
+}
+
 func removeOutputDir() {
 	outputDir.Lock()
 	defer outputDir.Unlock()
 	if outputDir.path != "" {
 		_ = os.RemoveAll(outputDir.path)
 		outputDir.path = ""
+		outputDir.files = nil
 	}
 }
