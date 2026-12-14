@@ -135,7 +135,11 @@ func runCommand(ctx context.Context, timeout time.Duration, build func(context.C
 		result.stopped = ctx.Err() != nil
 		return result
 	}
-	runningCommands.add(cmd)
+	if !runningCommands.add(cmd) {
+		_ = cmd.Wait()
+		result.stopped = true
+		return result
+	}
 	defer runningCommands.remove(cmd)
 
 	copied := make(chan struct{})
@@ -172,19 +176,27 @@ func runCommand(ctx context.Context, timeout time.Duration, build func(context.C
 
 // commandSet tracks the commands that are running right now.
 type commandSet struct {
-	mu   sync.Mutex
-	cmds map[*exec.Cmd]struct{}
+	mu     sync.Mutex
+	cmds   map[*exec.Cmd]struct{}
+	closed bool
 }
 
 var runningCommands commandSet
 
-func (s *commandSet) add(cmd *exec.Cmd) {
+// add registers cmd as running and returns false if Late is exiting, in which
+// case cmd has been killed.
+func (s *commandSet) add(cmd *exec.Cmd) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		_ = proc.Kill(cmd)
+		return false
+	}
 	if s.cmds == nil {
 		s.cmds = make(map[*exec.Cmd]struct{})
 	}
 	s.cmds[cmd] = struct{}{}
+	return true
 }
 
 func (s *commandSet) remove(cmd *exec.Cmd) {
@@ -198,6 +210,7 @@ func (s *commandSet) remove(cmd *exec.Cmd) {
 // nothing else would end them.
 func CleanupCommands() {
 	runningCommands.mu.Lock()
+	runningCommands.closed = true
 	for cmd := range runningCommands.cmds {
 		_ = proc.Kill(cmd)
 	}

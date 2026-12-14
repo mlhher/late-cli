@@ -197,3 +197,21 @@ func TestScriptAndExternalToolsTimeOut(t *testing.T) {
 		}
 	}
 }
+
+func TestRunCommand_AfterCleanupIsKilledAndStopped(t *testing.T) {
+	CleanupCommands()
+	t.Cleanup(func() {
+		runningCommands.mu.Lock()
+		runningCommands.closed = false
+		runningCommands.mu.Unlock()
+	})
+
+	start := time.Now()
+	res := runScript(context.Background(), 5*time.Second, "sleep 60")
+	if !res.stopped {
+		t.Fatalf("stopped = false, want true (err = %v)", res.err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("runScript took %v after CleanupCommands, expected immediate kill", elapsed)
+	}
+}
