@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -20,7 +21,17 @@ const (
 	deniedReasonPrefix = deniedPrefix + ". The user said: "
 	shellFailedPrefix  = "Command failed with exit code "
 	shellErrorPrefix   = "Error executing command: "
+	// shellTruncatedTail ends results saved by older versions of Late, which cut
+	// off everything past the limit.
 	shellTruncatedTail = "... (output truncated)"
+	commandStopped     = "Command was stopped before it finished."
+)
+
+var (
+	// Any tool that runs a program can time out.
+	commandTimedOutRe = regexp.MustCompile(`^Command timed out after (\d+s) and was killed\.`)
+	// A large output keeps its start and end around this marker and note.
+	shellTruncatedRe = regexp.MustCompile(`(?m)^\.\.\. \(output truncated\)\n\[The output was too large \(([^)]+)\)`)
 )
 
 type toolOutcome struct {
@@ -83,6 +94,13 @@ func summarizeToolOutcome(name, args, result string) toolOutcome {
 		return toolOutcome{denied: true, summary: "denied"}
 	}
 
+	if m := commandTimedOutRe.FindStringSubmatch(trimmed); m != nil {
+		return toolOutcome{failed: true, summary: "timed out after " + m[1]}
+	}
+	if strings.HasPrefix(trimmed, commandStopped) {
+		return toolOutcome{failed: true, summary: "stopped"}
+	}
+
 	if name == "bash" {
 		switch {
 		case strings.HasPrefix(trimmed, shellFailedPrefix):
@@ -103,6 +121,9 @@ func summarizeToolOutcome(name, args, result string) toolOutcome {
 			return toolOutcome{summary: "binary output"}
 		case trimmed == "":
 			return toolOutcome{summary: "no output"}
+		}
+		if m := shellTruncatedRe.FindStringSubmatch(trimmed); m != nil {
+			return toolOutcome{summary: m[1] + ", truncated"}
 		}
 		summary := plural(textLines(strings.TrimSpace(strings.TrimSuffix(trimmed, shellTruncatedTail))), "line", "lines")
 		if strings.HasSuffix(trimmed, shellTruncatedTail) {

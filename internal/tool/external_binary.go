@@ -20,8 +20,9 @@ func NewExternalBinaryTool(name, path, description string) ExternalBinaryTool {
 }
 
 type externalBinaryArgs struct {
-	Args []string `json:"args"`
-	Cwd  string   `json:"cwd"`
+	Args    []string       `json:"args"`
+	Cwd     string         `json:"cwd"`
+	Timeout commandTimeout `json:"timeout"`
 }
 
 func (t ExternalBinaryTool) Name() string { return t.name }
@@ -48,7 +49,8 @@ func (t ExternalBinaryTool) Parameters() json.RawMessage {
             "cwd": {
                 "type": "string",
                 "description": "Optional working directory for the process."
-            }
+            },
+            ` + timeoutParameter() + `
         }
     }`)
 }
@@ -78,18 +80,22 @@ func (t ExternalBinaryTool) Execute(ctx context.Context, args json.RawMessage) (
 		return "", fmt.Errorf("invalid parameters for %q: %w", t.name, err)
 	}
 
-	cmd := exec.CommandContext(ctx, t.path, params.Args...)
-	if params.Cwd != "" {
+	run := runCommand(ctx, params.Timeout.duration(), func(ctx context.Context) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, t.path, params.Args...)
 		cmd.Dir = params.Cwd
+		return cmd
+	})
+	output := run.output.text()
+	if text, ok := run.interrupted(output); ok {
+		return text, nil
 	}
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		if len(output) > 0 {
-			return "", fmt.Errorf("external tool %q failed: %w: %s", t.name, err, strings.TrimSpace(limit_tool_output(output)))
+	output = run.withNotes(output)
+	if run.err != nil {
+		if output = strings.TrimSpace(output); output != "" {
+			return "", fmt.Errorf("external tool %q failed: %w: %s", t.name, run.err, output)
 		}
-		return "", fmt.Errorf("external tool %q failed: %w", t.name, err)
+		return "", fmt.Errorf("external tool %q failed: %w", t.name, run.err)
 	}
 
-	return limit_tool_output(output), nil
+	return output, nil
 }

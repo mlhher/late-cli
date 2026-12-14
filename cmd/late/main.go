@@ -12,11 +12,13 @@ import (
 	"late/internal/orchestrator"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"late/internal/assets"
@@ -892,6 +894,20 @@ func main() {
 	}
 	p := tea.NewProgram(model, pOpts...)
 
+	// Clean up detached child sessions and temp outputs if the terminal closes or SSH drops.
+	sighup := make(chan os.Signal, 1)
+	signal.Notify(sighup, syscall.SIGHUP)
+	go func() {
+		<-sighup
+		// Arm first: Quit blocks if Run hasn't started or its loop is stuck.
+		time.AfterFunc(500*time.Millisecond, func() {
+			tool.CleanupCommands()
+			os.Exit(128 + int(syscall.SIGHUP))
+		})
+		tool.CleanupCommands()
+		p.Quit()
+	}()
+
 	// diag is the mid-session diagnostics sink: hook timeouts/errors, hook
 	// stderr, and dropped-progress-event notices are delivered to the live
 	// TUI as DiagnosticMsg warning toasts instead of raw
@@ -1070,7 +1086,9 @@ func main() {
 		tool.SpawnSubagentTool{Runner: runner, Subagents: subagentRegistry.All},
 		tool.SpawnSubagentsTool{Runner: runner, MaxConcurrent: maxAsyncSubagents, Subagents: subagentRegistry.All})
 
-	if _, err := p.Run(); err != nil {
+	_, err = p.Run()
+	tool.CleanupCommands()
+	if err != nil {
 		fmt.Printf("Unspecified error: %v", err)
 		os.Exit(1)
 	}

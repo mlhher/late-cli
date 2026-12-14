@@ -16,6 +16,7 @@ import (
 
 	"late/internal/client"
 	"late/internal/common"
+	"late/internal/proc"
 )
 
 var (
@@ -140,7 +141,9 @@ func runHookDiag(ctx context.Context, pluginDir string, scriptPath string, stdin
 	// positional arguments — passing it twice used to leak the path into
 	// $1, which scripts reading positional args did not expect.
 	cmd := exec.CommandContext(execCtx, resolved)
-	prepareHookCmd(cmd)
+	// A cancelled or timed out hook is killed together with its children.
+	proc.NewGroup(cmd)
+	cmd.Cancel = func() error { return proc.Kill(cmd) }
 	cmd.WaitDelay = hookWaitDelay
 	cmd.Dir = pluginDir
 
@@ -173,7 +176,7 @@ func runHookDiag(ctx context.Context, pluginDir string, scriptPath string, stdin
 			// WaitDelay closes inherited pipes when the hook's direct process
 			// exits but leaves descendants running. Explicitly terminate the
 			// process tree/group so a background child cannot outlive the hook.
-			if cleanupErr := terminateHookCmd(cmd); cleanupErr != nil {
+			if cleanupErr := proc.KillLeftovers(cmd); cleanupErr != nil {
 				return strings.TrimSpace(stdout.String()), fmt.Errorf("hook timed out waiting for process I/O completion after %v; failed to terminate descendants: %w", hookWaitDelay, cleanupErr)
 			}
 			return strings.TrimSpace(stdout.String()), fmt.Errorf("hook timed out waiting for process I/O completion after %v", hookWaitDelay)

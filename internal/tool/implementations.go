@@ -305,7 +305,7 @@ func (t *ShellTool) IsCommandBlocked(command string, cwd string) (bool, error) {
 	return blocked, err
 }
 
-// Maximum number of output lines to prevent memory exhaustion
+// Maximum number of output lines shown to the model
 const maxBashOutputLines = 1024
 
 // Roughly 8192 tokens (assuming ~4 chars per token)
@@ -371,15 +371,17 @@ func (t ShellTool) Parameters() json.RawMessage {
 		"type": "object",
 		"properties": {
 			"command": { "type": "string", "description": "The full %s command to execute." },
-			"cwd": { "type": "string", "description": "Working directory for execution. Use this instead of 'cd' commands to change directories." }
+			"cwd": { "type": "string", "description": "Working directory for execution. Use this instead of 'cd' commands to change directories." },
+			%s
 		},
 		"required": ["command"]
-	}`, shellDisplayName()))
+	}`, shellDisplayName(), timeoutParameter()))
 }
 func (t ShellTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var params struct {
-		Command string `json:"command"`
-		Cwd     string `json:"cwd"`
+		Command string         `json:"command"`
+		Cwd     string         `json:"cwd"`
+		Timeout commandTimeout `json:"timeout"`
 	}
 	if err := json.Unmarshal(args, &params); err != nil {
 		return "", err
@@ -413,42 +415,45 @@ func (t ShellTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 		params.Cwd = cwd
 	}
 
-	// Execute command using a platform-specific shell wrapper.
-	cmd := newShellCommand(ctx, params.Command)
-	cmd.Dir = params.Cwd
+	// Execute command using a platform-specific shell wrapper. The timeout
+	// starts here, so waiting for approval does not count towards it.
+	run := runCommand(ctx, params.Timeout.duration(), func(ctx context.Context) *exec.Cmd {
+		cmd := newShellCommand(ctx, params.Command)
+		cmd.Dir = params.Cwd
+		return cmd
+	})
+	output := run.output.text()
 
-	output, err := cmd.CombinedOutput()
-
-	// If sqz is available, compress the output
-	if IsSqzAvailable() && len(output) > 0 {
-		compressed, sqzErr := CompressWithSqz(ctx, output, params.Command)
-		if sqzErr == nil {
-			output = compressed
+	// If sqz is available, compress the output. If that fails, we just fall
+	// back to the raw output.
+	if IsSqzAvailable() && !run.stopped && run.output.total > 0 && !run.output.binary() {
+		if raw, err := run.output.full(); err == nil {
+			if compressed, err := CompressWithSqz(ctx, raw, params.Command); err == nil {
+				output = limitOutput(compressed, run.output.path)
+			}
 		}
-		// If sqz fails, we just fall back to the raw output
 	}
 
-	// Check for binary output
-	if IsBinary(output) {
-		return "(binary output detected)", nil
+	// This comes before the error handling below: telling a coder to abort would
+	// contradict the advice to retry with a higher timeout.
+	if text, ok := run.interrupted(output); ok {
+		return text, nil
 	}
+	output = run.withNotes(output)
 
-	// Apply the shared output limits: character cap, line cap, truncation suffix.
-	finalOutput := limit_tool_output(output)
-
-	if err != nil {
+	if run.err != nil {
 		sandwich := ""
 		if orchestratorID := common.GetOrchestratorID(ctx); t.HasWriteTools || strings.Contains(strings.ToLower(orchestratorID), "coder") {
 			sandwich = "\n\n=========================================\nSYSTEM DIRECTIVE:\nYou just encountered an error. If fixing this requires modifying components or architecture you were not explicitly instructed to edit, YOU MUST ABORT AND RETURN TO THE MAIN AGENT.\n========================================="
 		}
 
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			return fmt.Sprintf("Command failed with exit code %d\n%s%s", exitErr.ExitCode(), finalOutput, sandwich), nil
+		if exitErr, ok := run.err.(*exec.ExitError); ok {
+			return fmt.Sprintf("Command failed with exit code %d\n%s%s", exitErr.ExitCode(), output, sandwich), nil
 		}
-		return fmt.Sprintf("Error executing command: %v\n%s%s", err, finalOutput, sandwich), nil
+		return fmt.Sprintf("Error executing command: %v\n%s%s", run.err, output, sandwich), nil
 	}
 
-	return finalOutput, nil
+	return output, nil
 }
 func (t ShellTool) RequiresConfirmation(args json.RawMessage) bool {
 	var params struct {
