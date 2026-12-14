@@ -39,39 +39,43 @@ func (t ScriptTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
-			"args": { "type": "array", "items": { "type": "string" }, "description": "Arguments to pass to the script" }
+			"args": { "type": "array", "items": { "type": "string" }, "description": "Arguments to pass to the script" },
+			` + timeoutParameter() + `
 		}
 	}`)
 }
 
 func (t ScriptTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var params struct {
-		Args []string `json:"args"`
+		Args    []string       `json:"args"`
+		Timeout commandTimeout `json:"timeout"`
 	}
 	if err := json.Unmarshal(args, &params); err != nil {
 		return "", err
 	}
 
-	// Determine how to run the script based on extension
-	ext := filepath.Ext(t.ScriptPath)
-	var cmd *exec.Cmd
-
-	switch ext {
-	case ".py":
-		cmd = exec.CommandContext(ctx, "python3", append([]string{t.ScriptPath}, params.Args...)...)
-	case ".js":
-		cmd = exec.CommandContext(ctx, "node", append([]string{t.ScriptPath}, params.Args...)...)
-	default:
-		// Assume it's an executable or shell script
-		cmd = exec.CommandContext(ctx, t.ScriptPath, params.Args...)
+	run := runCommand(ctx, params.Timeout.duration(), func(ctx context.Context) *exec.Cmd {
+		// Determine how to run the script based on extension
+		switch filepath.Ext(t.ScriptPath) {
+		case ".py":
+			return exec.CommandContext(ctx, "python3", append([]string{t.ScriptPath}, params.Args...)...)
+		case ".js":
+			return exec.CommandContext(ctx, "node", append([]string{t.ScriptPath}, params.Args...)...)
+		default:
+			// Assume it's an executable or shell script
+			return exec.CommandContext(ctx, t.ScriptPath, params.Args...)
+		}
+	})
+	output := run.output.text()
+	if text, ok := run.interrupted(output); ok {
+		return text, nil
+	}
+	output = run.withNotes(output)
+	if run.err != nil {
+		return fmt.Sprintf("Script failed with error: %v\nOutput: %s", run.err, output), nil
 	}
 
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Sprintf("Script failed with error: %v\nOutput: %s", err, string(output)), nil
-	}
-
-	return string(output), nil
+	return output, nil
 }
 
 func (t ScriptTool) RequiresConfirmation(args json.RawMessage) bool {

@@ -23,7 +23,23 @@ func TestSummarizeToolOutcome(t *testing.T) {
 		{name: "bash single line", tool: "bash", result: "ok\n", summary: "1 line"},
 		{name: "bash silent", tool: "bash", result: "\n", summary: "no output"},
 		{name: "bash binary", tool: "bash", result: "(binary output detected)", summary: "binary output"},
-		{name: "bash truncated", tool: "bash", result: "a\nb\n... (output truncated)", summary: "2 lines, truncated"},
+		{name: "bash truncated by an older version", tool: "bash", result: "a\nb\n... (output truncated)", summary: "2 lines, truncated"},
+		{
+			name: "bash truncated", tool: "bash",
+			result:  "a\n... (output truncated)\n[The output was too large (1.2 MB, 9000 lines), so only its start and end are shown. Lines 2-8999 were cut.]\nz\n",
+			summary: "1.2 MB, 9000 lines, truncated",
+		},
+		{
+			name: "bash timeout", tool: "bash", failed: true,
+			result:  "Command timed out after 120s and was killed. Change the command. Output so far:\nok\n",
+			summary: "timed out after 120s",
+		},
+		{
+			name: "skill script timeout", tool: "skill_x_run_sh", failed: true,
+			result:  "Command timed out after 5s and was killed. Change the command. It printed no output.",
+			summary: "timed out after 5s",
+		},
+		{name: "bash stopped", tool: "bash", failed: true, result: "Command was stopped before it finished. It printed no output.", summary: "stopped"},
 		{
 			name: "bash failure shows the verdict line", tool: "bash", failed: true,
 			result:  "Command failed with exit code 1\n--- FAIL: TestX\nFAIL\nFAIL\tlate/internal/tui\t0.02s\n",

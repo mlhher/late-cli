@@ -224,6 +224,16 @@ Approvals decay over time rather than becoming permanent trust forever.
 
 ---
 
+## Command Timeouts and Large Output
+
+Shell commands, skill scripts and external tools are killed, together with everything they started, when they run longer than **120 seconds**. The agent can ask for more time per call with the `timeout` parameter, up to 30 minutes. Waiting for your approval does not count. On a timeout, the agent gets the output so far and is told to change the command or raise the timeout. Stopping the agent kills the running command in the same way.
+
+When a command prints more than 32 KB or 1,024 lines, the agent sees the start and the end. The output (up to 64 MB) goes to a private temporary file that the agent can read, and that Late deletes when it exits.
+
+Commands cannot keep running in the background between calls. They also have no terminal, so password prompts such as `sudo`'s fail instead of waiting.
+
+---
+
 ## Run Fully Autonomously with Podman
 
 For unattended work, large refactors, or overnight runs, use `late-podman`.
