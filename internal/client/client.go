@@ -87,6 +87,32 @@ func (c *Client) applyHeaders(req *http.Request) {
 	}
 }
 
+// openCodeSessionHeader is the per-conversation header OpenCode uses to pin a
+// conversation to one backend (prompt-cache affinity). OpenCode Go rejects
+// requests without it.
+const openCodeSessionHeader = "x-opencode-session"
+
+// isOpenCodeHost reports whether baseURL points at opencode.ai or one of its
+// subdomains.
+func isOpenCodeHost(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai")
+}
+
+// applySessionHeader sends the conversation's session ID as
+// x-opencode-session, only to OpenCode hosts and only when there is one, so
+// requests to every other provider stay unchanged.
+func (c *Client) applySessionHeader(req *http.Request, sessionID string) {
+	if sessionID == "" || !isOpenCodeHost(c.cfg.BaseURL) {
+		return
+	}
+	req.Header.Set(openCodeSessionHeader, sessionID)
+}
+
 // chatCompletionURL builds the chat completions endpoint from BaseURL.
 // If the base URL has no path (e.g. "http://localhost:9931"), /v1 is
 // appended automatically for backwards compatibility. If a path is already
@@ -129,6 +155,7 @@ func (c *Client) ChatCompletion(ctx context.Context, req ChatCompletionRequest) 
 		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 	}
 	c.applyHeaders(httpReq)
+	c.applySessionHeader(httpReq, req.SessionID)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -204,6 +231,7 @@ func (c *Client) ChatCompletionStream(ctx context.Context, req ChatCompletionReq
 			httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		}
 		c.applyHeaders(httpReq)
+		c.applySessionHeader(httpReq, req.SessionID)
 
 		resp, err := c.httpClient.Do(httpReq)
 		if err != nil {

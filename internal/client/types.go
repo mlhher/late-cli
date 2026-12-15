@@ -169,6 +169,10 @@ type ChatCompletionRequest struct {
 	LogitBias     map[string]int   `json:"logit_bias,omitempty"`
 	ExtraBody     map[string]any   `json:"extra_body,omitempty"`
 	OnConnect     func()           `json:"-"`
+	// SessionID identifies the conversation this request belongs to. It is
+	// never part of the JSON body; for OpenCode hosts it is sent as the
+	// x-opencode-session header (see applySessionHeader).
+	SessionID string `json:"-"`
 }
 
 type ChatCompletionResponse struct {

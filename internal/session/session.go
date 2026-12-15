@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"late/internal/client"
@@ -27,16 +29,29 @@ type Session struct {
 	subagentSeq           int
 	saveSubagentHistories *bool
 	Registry              *tool.Registry
+	// requestSessionID identifies the current conversation to the provider
+	// (sent as x-opencode-session to OpenCode). It stays the same for every
+	// request of one conversation and is replaced by StartNewConversation.
+	requestSessionID string
+}
+
+// newRequestSessionID returns a fresh random conversation ID in OpenCode's
+// ses_ form. It carries no user or machine data.
+func newRequestSessionID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return "ses_" + hex.EncodeToString(b)
 }
 
 func New(c *client.Client, historyPath string, history []client.ChatMessage, systemPrompt string, useTools bool) *Session {
 	s := &Session{
-		client:       c,
-		HistoryPath:  historyPath,
-		History:      history,
-		systemPrompt: systemPrompt,
-		useTools:     useTools,
-		Registry:     tool.NewRegistry(),
+		client:           c,
+		HistoryPath:      historyPath,
+		History:          history,
+		systemPrompt:     systemPrompt,
+		useTools:         useTools,
+		Registry:         tool.NewRegistry(),
+		requestSessionID: newRequestSessionID(),
 	}
 	// Best-effort capture of the project folder; never fail construction.
 	if wd, err := os.Getwd(); err == nil {
@@ -275,6 +290,7 @@ func (s *Session) StartStream(ctx context.Context, extraBody map[string]any, onC
 		Messages:  messages,
 		ExtraBody: extraBody,
 		OnConnect: onConn,
+		SessionID: s.requestSessionID,
 	}
 
 	if s.useTools {
@@ -450,6 +466,7 @@ func (s *Session) StartNewConversation() error {
 	sessionID := fmt.Sprintf("session-%s-%09d", now.Format("20060102-150405"), now.Nanosecond())
 	s.HistoryPath = filepath.Join(dir, sessionID+".json")
 	s.History = []client.ChatMessage{}
+	s.requestSessionID = newRequestSessionID()
 	return nil
 }
 
