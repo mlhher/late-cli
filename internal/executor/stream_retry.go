@@ -36,6 +36,11 @@ const (
 	// deliberately much smaller than the infrastructure budget
 	// (DefaultMaxStreamRetries). Not exposed as a CLI flag.
 	DefaultMaxBadBodyRetries = 3
+	// DefaultMaxEmptyResponseRetries is the dedicated retry budget when a model
+	// stops mid-reasoning with no visible content and no tool calls (and not
+	// due to finish_reason="length"). Silenced when global stream retries are
+	// disabled.
+	DefaultMaxEmptyResponseRetries = 3
 	// streamRetryBaseDelay is the backoff for the first retry.
 	streamRetryBaseDelay = 500 * time.Millisecond
 	// streamRetryMaxDelay caps a single backoff interval.
@@ -61,6 +66,9 @@ const (
 	// retryClassBadBody covers HTTP 400 body-parse rejections, which strict
 	// OpenAI-compatible gateways often emit transiently.
 	retryClassBadBody
+	// retryClassIncompleteReasoning covers turns where the model stopped after
+	// emitting only reasoning with no visible content and no tool calls.
+	retryClassIncompleteReasoning
 )
 
 // maxStreamRetryAttempt clamps the attempt exponent so the
@@ -148,6 +156,9 @@ func classifyStreamError(err error) streamRetryClass {
 	}
 	if errors.Is(err, client.ErrContextExceeded) {
 		return retryClassNone
+	}
+	if errors.Is(err, common.ErrIncompleteReasoningResponse) {
+		return retryClassIncompleteReasoning
 	}
 	var ue *url.Error
 	if errors.As(err, &ue) {

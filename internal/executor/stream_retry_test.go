@@ -593,3 +593,16 @@ func TestClassifyStreamError_ContextExceededNeverRetries(t *testing.T) {
 		t.Errorf("classifyStreamError(plain 413) = %v, want retryClassNone", got)
 	}
 }
+
+func TestClassifyStreamError_IncompleteReasoning(t *testing.T) {
+	if got := classifyStreamError(common.ErrIncompleteReasoningResponse); got != retryClassIncompleteReasoning {
+		t.Errorf("classifyStreamError(ErrIncompleteReasoningResponse) = %v, want retryClassIncompleteReasoning", got)
+	}
+	wrapped := fmt.Errorf("wrapped: %w", common.ErrIncompleteReasoningResponse)
+	if got := classifyStreamError(wrapped); got != retryClassIncompleteReasoning {
+		t.Errorf("classifyStreamError(wrapped) = %v, want retryClassIncompleteReasoning", got)
+	}
+	if isRetryableStreamError(common.ErrIncompleteReasoningResponse) {
+		t.Errorf("isRetryableStreamError(ErrIncompleteReasoningResponse) = true, want false (uses dedicated budget)")
+	}
+}

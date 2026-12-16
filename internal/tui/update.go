@@ -1867,11 +1867,16 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 			}
 			if s.RetryVerb != "" {
 				s.StatusText = ""
-				if s.RetryVerb == retryVerbRejectedByAPI {
+				switch s.RetryVerb {
+				case retryVerbRejectedByAPI:
 					restoredToast = func() tea.Msg {
 						return ToastMsg{Text: "request accepted after retry", Duration: 2 * time.Second}
 					}
-				} else {
+				case retryVerbIncompleteReasoning:
+					restoredToast = func() tea.Msg {
+						return ToastMsg{Text: "response recovered after retry", Duration: 2 * time.Second}
+					}
+				default:
 					restoredToast = func() tea.Msg {
 						return ToastMsg{Text: "connection regained", Duration: 2 * time.Second}
 					}
@@ -2022,7 +2027,9 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 				}
 				break
 			}
-			if errors.As(event.Err, &retryStatusErr) && retryStatusErr.StatusCode == http.StatusBadRequest {
+			if errors.Is(event.Err, common.ErrIncompleteReasoningResponse) {
+				retryVerb = retryVerbIncompleteReasoning
+			} else if errors.As(event.Err, &retryStatusErr) && retryStatusErr.StatusCode == http.StatusBadRequest {
 				retryVerb = retryVerbRejectedByAPI
 			}
 			// The status line is rendered once and never refreshed, so the
@@ -2051,6 +2058,10 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 				case retryVerbRejectedByAPI:
 					restoredToast = func() tea.Msg {
 						return ToastMsg{Text: "request accepted after retry", Duration: 2 * time.Second}
+					}
+				case retryVerbIncompleteReasoning:
+					restoredToast = func() tea.Msg {
+						return ToastMsg{Text: "response recovered after retry", Duration: 2 * time.Second}
 					}
 				case retryVerbContextCompacted:
 					restoredToast = func() tea.Msg {

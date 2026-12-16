@@ -1182,3 +1182,222 @@ func TestRunLoopOnRecoverFiresOnHTTPConnectBeforeChunks(t *testing.T) {
 			recoveryTime, streamFinishedTime, streamFinishedTime.Sub(recoveryTime))
 	}
 }
+
+func reasoningOnlySSEBody(finishReason string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "data: %s\n", `{"id":"r1","choices":[{"index":0,"delta":{"reasoning_content":"deeply thinking..."}}]}`)
+	fmt.Fprintf(&b, "data: %s\n", fmt.Sprintf(`{"id":"r1","choices":[{"index":0,"delta":{},"finish_reason":%q}]}`, finishReason))
+	b.WriteString("data: [DONE]\n")
+	return b.String()
+}
+
+func TestRunLoopRetriesCleanPrematureSSEEOF(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int64
+	rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if posts.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n", `{"id":"e1","choices":[{"index":0,"delta":{"reasoning_content":"partial thought","content":"partial"}}]}`)
+			return
+		}
+		serveSSE(w)
+	})
+
+	sess := newRetryTestSession(t, rs.server.URL)
+	onRetry, retryEvents := retryCollector(t)
+	onRecover, recoveries := recoveryCollector(t)
+
+	ctx, cancel := runLoopCtx(2, 15*time.Second)
+	defer cancel()
+
+	res, err := RunLoop(ctx, sess, 1, nil, nil, nil, nil, onRetry, onRecover, nil)
+	if err != nil {
+		t.Fatalf("RunLoop failed: %v", err)
+	}
+	if res != "Hello world" {
+		t.Errorf("result = %q, want %q", res, "Hello world")
+	}
+	if got := rs.postCount(); got != 2 {
+		t.Errorf("POSTs = %d, want 2", got)
+	}
+	events := retryEvents()
+	if len(events) != 1 {
+		t.Fatalf("got %d RetryEvents, want 1", len(events))
+	}
+	var sie *client.StreamInterruptedError
+	if !errors.As(events[0].Err, &sie) || !errors.Is(events[0].Err, io.ErrUnexpectedEOF) {
+		t.Errorf("RetryEvent.Err = %v, want *StreamInterruptedError wrapping io.ErrUnexpectedEOF", events[0].Err)
+	}
+	if got := recoveries(); got != 1 {
+		t.Errorf("recoveries = %d, want 1", got)
+	}
+	if len(sess.History) != 2 {
+		t.Fatalf("history len = %d, want 2 (only committed attempt 2)", len(sess.History))
+	}
+}
+
+func TestRunLoopRetriesIncompleteReasoningStop(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int64
+	rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if posts.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, reasoningOnlySSEBody("stop"))
+			return
+		}
+		serveSSE(w)
+	})
+
+	sess := newRetryTestSession(t, rs.server.URL)
+	onRetry, retryEvents := retryCollector(t)
+	onRecover, recoveries := recoveryCollector(t)
+
+	ctx, cancel := runLoopCtx(2, 15*time.Second)
+	defer cancel()
+
+	res, err := RunLoop(ctx, sess, 1, nil, nil, nil, nil, onRetry, onRecover, nil)
+	if err != nil {
+		t.Fatalf("RunLoop failed: %v", err)
+	}
+	if res != "Hello world" {
+		t.Errorf("result = %q, want %q", res, "Hello world")
+	}
+	if got := rs.postCount(); got != 2 {
+		t.Errorf("POSTs = %d, want 2", got)
+	}
+	events := retryEvents()
+	if len(events) != 1 {
+		t.Fatalf("got %d RetryEvents, want 1", len(events))
+	}
+	if !errors.Is(events[0].Err, common.ErrIncompleteReasoningResponse) {
+		t.Errorf("RetryEvent.Err = %v, want ErrIncompleteReasoningResponse", events[0].Err)
+	}
+	if got := recoveries(); got != 1 {
+		t.Errorf("recoveries = %d, want 1", got)
+	}
+	if len(sess.History) != 2 {
+		t.Fatalf("history len = %d, want 2 (only committed attempt 2)", len(sess.History))
+	}
+}
+
+func TestRunLoopIncompleteReasoningExhaustsBudget(t *testing.T) {
+	t.Parallel()
+	rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, reasoningOnlySSEBody("stop"))
+	})
+
+	sess := newRetryTestSession(t, rs.server.URL)
+	onRetry, retryEvents := retryCollector(t)
+
+	ctx, cancel := runLoopCtx(2, 20*time.Second)
+	defer cancel()
+
+	_, err := RunLoop(ctx, sess, 1, nil, nil, nil, nil, onRetry, nil, nil)
+	if !errors.Is(err, common.ErrIncompleteReasoningResponse) {
+		t.Fatalf("err = %v, want ErrIncompleteReasoningResponse", err)
+	}
+	if got := rs.postCount(); got != 1+DefaultMaxEmptyResponseRetries {
+		t.Errorf("POSTs = %d, want %d", got, 1+DefaultMaxEmptyResponseRetries)
+	}
+	if events := retryEvents(); len(events) != DefaultMaxEmptyResponseRetries {
+		t.Errorf("got %d RetryEvents, want %d", len(events), DefaultMaxEmptyResponseRetries)
+	}
+	if len(sess.History) != 1 {
+		t.Errorf("history len = %d, want 1 (nothing committed on failure)", len(sess.History))
+	}
+}
+
+func TestRunLoopGlobalDisableSilencesIncompleteReasoningRetries(t *testing.T) {
+	t.Parallel()
+	rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, reasoningOnlySSEBody("stop"))
+	})
+
+	sess := newRetryTestSession(t, rs.server.URL)
+	onRetry, retryEvents := retryCollector(t)
+
+	ctx, cancel := runLoopCtx(0, 5*time.Second)
+	defer cancel()
+
+	_, err := RunLoop(ctx, sess, 1, nil, nil, nil, nil, onRetry, nil, nil)
+	if !errors.Is(err, common.ErrIncompleteReasoningResponse) {
+		t.Fatalf("err = %v, want ErrIncompleteReasoningResponse", err)
+	}
+	if got := rs.postCount(); got != 1 {
+		t.Errorf("POSTs = %d, want 1", got)
+	}
+	if events := retryEvents(); len(events) != 0 {
+		t.Errorf("got %d RetryEvents, want 0", len(events))
+	}
+}
+
+func TestRunLoopLengthTruncatedReasoningStillContinues(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int64
+	rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if posts.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, reasoningOnlySSEBody("length"))
+			return
+		}
+		serveSSE(w)
+	})
+
+	sess := newRetryTestSession(t, rs.server.URL)
+	onRetry, retryEvents := retryCollector(t)
+
+	ctx, cancel := runLoopCtx(2, 10*time.Second)
+	defer cancel()
+
+	res, err := RunLoop(ctx, sess, 2, nil, nil, nil, nil, onRetry, nil, nil)
+	if err != nil {
+		t.Fatalf("RunLoop failed: %v", err)
+	}
+	if res != "Hello world" {
+		t.Errorf("result = %q, want %q", res, "Hello world")
+	}
+	if events := retryEvents(); len(events) != 0 {
+		t.Errorf("got %d RetryEvents, want 0 (length continuation should handle it)", len(events))
+	}
+	foundNotice := false
+	for _, msg := range sess.History {
+		if msg.Role == "user" && strings.HasPrefix(msg.Content.String(), common.TruncatedNoticePrefix) {
+			foundNotice = true
+			break
+		}
+	}
+	if !foundNotice {
+		t.Errorf("expected TruncatedNoticePrefix user message in history: %+v", sess.History)
+	}
+}
+
+func TestRunLoopEmptyContentWithoutReasoningCompletesNormally(t *testing.T) {
+	t.Parallel()
+	rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n", retryChunkStop)
+		fmt.Fprint(w, "data: [DONE]\n")
+	})
+
+	sess := newRetryTestSession(t, rs.server.URL)
+	onRetry, retryEvents := retryCollector(t)
+
+	ctx, cancel := runLoopCtx(2, 5*time.Second)
+	defer cancel()
+
+	res, err := RunLoop(ctx, sess, 1, nil, nil, nil, nil, onRetry, nil, nil)
+	if err != nil {
+		t.Fatalf("RunLoop failed: %v", err)
+	}
+	if res != "" {
+		t.Errorf("result = %q, want empty string", res)
+	}
+	if got := rs.postCount(); got != 1 {
+		t.Errorf("POSTs = %d, want 1", got)
+	}
+	if events := retryEvents(); len(events) != 0 {
+		t.Errorf("got %d RetryEvents, want 0", len(events))
+	}
+}

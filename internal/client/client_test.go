@@ -235,22 +235,28 @@ func TestChatCompletionStream_Termination(t *testing.T) {
 			wantErr:    false,
 		},
 		{
-			name:       "connection_close_no_sentinel",
-			body:       sseChunks(sampleChunkHello),
-			wantChunks: 1,
+			name:       "finish_reason_without_DONE",
+			body:       sseChunks(sampleChunkHello, sampleChunkStop),
+			wantChunks: 2,
 			wantErr:    false,
 		},
 		{
-			name:       "empty_data_line",
+			name:       "connection_close_no_sentinel_or_finish_reason",
+			body:       sseChunks(sampleChunkHello),
+			wantChunks: 1,
+			wantErr:    true,
+		},
+		{
+			name:       "empty_data_line_no_terminator",
 			body:       sseChunks(sampleChunkHello, ""),
 			wantChunks: 1,
-			wantErr:    false,
+			wantErr:    true,
 		},
 		{
 			name:       "only_empty_data_line",
 			body:       "data: \n",
 			wantChunks: 0,
-			wantErr:    false,
+			wantErr:    true,
 		},
 	}
 
@@ -271,6 +277,15 @@ func TestChatCompletionStream_Termination(t *testing.T) {
 			}
 			if (err != nil) != tt.wantErr {
 				t.Errorf("error = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if tt.wantErr && err != nil {
+				var sie *StreamInterruptedError
+				if !errors.As(err, &sie) {
+					t.Errorf("error = %v (%T), want *StreamInterruptedError", err, err)
+				}
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("error = %v, want errors.Is(_, io.ErrUnexpectedEOF)", err)
+				}
 			}
 		})
 	}

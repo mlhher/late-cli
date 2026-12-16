@@ -366,6 +366,7 @@ func RunLoop(
 	// bad-body rejections draw from the much smaller, dedicated badBodyBudget.
 	maxRetries := maxStreamRetriesFromContext(ctx)
 	badBodyBudget := maxBadBodyRetriesFromContext(ctx)
+	incompleteReasoningBudget := DefaultMaxEmptyResponseRetries
 
 	// A global disable (--max-stream-retries=0 / negative, or the ctx key)
 	// must silence BOTH tiers: the bad-body tier has its own default
@@ -374,6 +375,7 @@ func RunLoop(
 	// still applies whenever the global budget is positive.
 	if maxRetries <= 0 {
 		badBodyBudget = 0
+		incompleteReasoningBudget = 0
 	}
 
 	// Predictive compaction runs at most once per RunLoop invocation: see
@@ -412,7 +414,7 @@ func RunLoop(
 		// retry budget and vice versa.
 		var acc *StreamAccumulator
 		var err error
-		infraAttempts, badBodyAttempts := 0, 0
+		infraAttempts, badBodyAttempts, incompleteReasoningAttempts := 0, 0, 0
 		// contextRounds counts compaction+retry rounds taken for
 		// context-exhaustion failures in THIS turn's attempt loop — the
 		// deterministic-failure recovery path (see below), independent of
@@ -426,7 +428,7 @@ func RunLoop(
 			// were waiting in a previous backoff (both select cases below can
 			// be ready and the timer may win), do not call StartStream with a
 			// dead ctx. Handle it as a cancel, not a new attempt.
-			if infraAttempts+badBodyAttempts > 0 && ctx.Err() != nil {
+			if infraAttempts+badBodyAttempts+incompleteReasoningAttempts > 0 && ctx.Err() != nil {
 				return "", err
 			}
 
@@ -465,7 +467,7 @@ func RunLoop(
 			}
 
 			var onConnect func()
-			if (infraAttempts+badBodyAttempts) > 0 && onRecover != nil {
+			if (infraAttempts+badBodyAttempts+incompleteReasoningAttempts) > 0 && onRecover != nil {
 				onConnect = func() {
 					if !recoveryFired {
 						recoveryFired = true
@@ -490,6 +492,11 @@ func RunLoop(
 					float64(acc.Usage.TotalTokens) >= float64(ctxSize)*0.95 {
 					err = &client.ContextExceededError{Reason: "finish_reason=length"}
 				}
+			}
+			if err == nil && ctx.Err() == nil && acc.FinishReason != "length" &&
+				strings.TrimSpace(acc.Content) == "" && len(acc.ToolCalls) == 0 &&
+				strings.TrimSpace(acc.Reasoning) != "" {
+				err = common.ErrIncompleteReasoningResponse
 			}
 			if err == nil {
 				break
@@ -593,6 +600,21 @@ func RunLoop(
 						Err:   err,
 					})
 				}
+			case retryClassIncompleteReasoning:
+				if incompleteReasoningAttempts >= incompleteReasoningBudget {
+					return "", err
+				}
+				incompleteReasoningAttempts++
+				delay = effectiveRetryDelay(streamRetryDelay(incompleteReasoningAttempts), retryAfter)
+				if onRetry != nil {
+					onRetry(common.RetryEvent{
+						ID:          common.GetOrchestratorID(ctx),
+						Attempt:     incompleteReasoningAttempts,
+						MaxAttempts: incompleteReasoningBudget,
+						Delay:       delay,
+						Err:         err,
+					})
+				}
 			}
 
 			timer := time.NewTimer(delay)
@@ -617,7 +639,7 @@ func RunLoop(
 		// response. If at least one retry happened in this turn, signal
 		// recovery exactly once: the turn-start callback fired before the
 		// retries, so no thinking event will announce it.
-		if (infraAttempts+badBodyAttempts) > 0 && onRecover != nil && !recoveryFired {
+		if (infraAttempts+badBodyAttempts+incompleteReasoningAttempts) > 0 && onRecover != nil && !recoveryFired {
 			// Signal recovery if not already fired upon connect (e.g. mock session).
 			onRecover()
 		}

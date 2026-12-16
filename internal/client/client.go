@@ -255,6 +255,8 @@ func (c *Client) ChatCompletionStream(ctx context.Context, req ChatCompletionReq
 		// abort the stream with bufio.ErrTooLong, which callers cannot recover
 		// from, so raise the cap.
 		scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+		sawDone := false
+		sawFinishReason := false
 		for scanner.Scan() {
 			line := scanner.Text()
 			// Tolerate a UTF-8 BOM glued to the first line by gateways and
@@ -273,6 +275,7 @@ func (c *Client) ChatCompletionStream(ctx context.Context, req ChatCompletionReq
 
 			// Handle [DONE] sentinel (OpenAI standard)
 			if data == "[DONE]" {
+				sawDone = true
 				break
 			}
 
@@ -289,6 +292,12 @@ func (c *Client) ChatCompletionStream(ctx context.Context, req ChatCompletionReq
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 				continue
 			}
+			for _, choice := range chunk.Choices {
+				if choice.FinishReason != "" {
+					sawFinishReason = true
+					break
+				}
+			}
 			select {
 			case out <- chunk:
 			case <-ctx.Done():
@@ -303,6 +312,13 @@ func (c *Client) ChatCompletionStream(ctx context.Context, req ChatCompletionReq
 		if err := scanner.Err(); err != nil {
 			select {
 			case errCh <- &StreamInterruptedError{Err: err}:
+			default:
+			}
+			return
+		}
+		if ctx.Err() == nil && !sawDone && !sawFinishReason {
+			select {
+			case errCh <- &StreamInterruptedError{Err: io.ErrUnexpectedEOF}:
 			default:
 			}
 		}

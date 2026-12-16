@@ -690,3 +690,40 @@ func TestRetryAnimatesInterruptedLabel(t *testing.T) {
 		t.Fatalf("live transcript view = %q, want it to contain interrupted retrying label", liveView)
 	}
 }
+
+func TestRetryEventIncompleteReasoningVerbAndRecoveryToast(t *testing.T) {
+	m, _ := newViewportBenchmarkModel(nil)
+
+	updated, _ := m.Update(OrchestratorEventMsg{Event: common.RetryEvent{
+		ID:          m.Focused.ID(),
+		Attempt:     1,
+		MaxAttempts: 3,
+		Delay:       500 * time.Millisecond,
+		Err:         common.ErrIncompleteReasoningResponse,
+	}})
+	*m = updated.(Model)
+	s := m.GetAgentState(m.Focused.ID())
+
+	if s.RetryVerb != retryVerbIncompleteReasoning {
+		t.Fatalf("RetryVerb = %q, want %q", s.RetryVerb, retryVerbIncompleteReasoning)
+	}
+	if !strings.Contains(s.StatusText, retryVerbIncompleteReasoning) {
+		t.Fatalf("StatusText = %q, want it to contain %q", s.StatusText, retryVerbIncompleteReasoning)
+	}
+	if strings.Contains(s.StatusText, retryVerbConnectionLost) {
+		t.Fatalf("StatusText = %q, must not say %q", s.StatusText, retryVerbConnectionLost)
+	}
+
+	updated, cmd := m.Update(OrchestratorEventMsg{Event: common.RecoveryEvent{ID: m.Focused.ID()}})
+	*m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected toast command on RecoveryEvent, got nil")
+	}
+	toast, ok := cmd().(ToastMsg)
+	if !ok {
+		t.Fatalf("expected ToastMsg, got %T", cmd())
+	}
+	if toast.Text != "response recovered after retry" {
+		t.Fatalf("ToastMsg.Text = %q, want %q", toast.Text, "response recovered after retry")
+	}
+}
