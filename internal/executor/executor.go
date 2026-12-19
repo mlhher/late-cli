@@ -300,7 +300,7 @@ func RegisterExternalTools(reg *tool.Registry, enabledExternalTools map[string]c
 
 // ConsumeStream drains a stream channel pair into a StreamAccumulator.
 // It calls onChunk (if non-nil) for each delta, enabling real-time UI updates.
-// Returns the final accumulated state or an error.
+// On error, the accumulator contains the partial response, including the triggering delta.
 func ConsumeStream(
 	ctx context.Context,
 	outCh <-chan common.StreamResult,
@@ -308,9 +308,17 @@ func ConsumeStream(
 	onChunk func(common.StreamResult),
 ) (*StreamAccumulator, error) {
 	acc := &StreamAccumulator{}
+	var reasoning, content streamRepetition
+	detectLoops := loopThresholdFromContext(ctx) > 0
 
 	for res := range outCh {
 		acc.Append(res)
+		if detectLoops && reasoning.repeating(acc.Reasoning) {
+			return acc, fmt.Errorf("repeating reasoning: %w", ErrRepeatingStream)
+		}
+		if detectLoops && content.repeating(acc.Content) {
+			return acc, fmt.Errorf("repeating content: %w", ErrRepeatingStream)
+		}
 		if onChunk != nil {
 			onChunk(res)
 		}
@@ -476,8 +484,11 @@ func RunLoop(
 				}
 			}
 
-			streamCh, errCh := sess.StartStream(ctx, extraBody, onConnect)
-			acc, err = ConsumeStream(ctx, streamCh, errCh, onStreamChunk)
+			// A loop can be detected while the server is still sending data.
+			streamCtx, cancel := context.WithCancel(ctx)
+			streamCh, errCh := sess.StartStream(streamCtx, extraBody, onConnect)
+			acc, err = ConsumeStream(streamCtx, streamCh, errCh, onStreamChunk)
+			cancel()
 			if err == nil && acc.FinishReason == "length" {
 				// A stream can "succeed" while still being a context
 				// exhaustion verdict: providers that truncate instead of

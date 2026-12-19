@@ -19,6 +19,9 @@ import (
 // LATE_LOOP_THRESHOLD; 0 or a negative value disables detection.
 const DefaultLoopThreshold = 5
 
+// ErrRepeatingStream signals sustained repetition within one response.
+var ErrRepeatingStream = errors.New("Late stopped the stream. Check the model's temperature and sampling settings, or set LATE_LOOP_THRESHOLD=0 for intentional repetition")
+
 // ErrRepeatedToolCalls is returned by RunLoop when the model keeps repeating
 // the same tool calls even after being warned.
 var ErrRepeatedToolCalls = errors.New("the model kept repeating the same tool calls with identical results, so Late stopped the run. Send a message to continue, or check your sampling settings (temperature, context shifting)")
@@ -135,4 +138,42 @@ func loopThresholdFromContext(ctx context.Context) int {
 		return v
 	}
 	return DefaultLoopThreshold
+}
+
+// streamRepetition checks disjoint blocks against recent output. Matching
+// fragments at any offset tolerates small edits and shifting cycle lengths.
+// Only offsets and a streak survive between chunks, independent of SSE framing.
+type streamRepetition struct {
+	checked int
+	streak  int
+}
+
+func (d *streamRepetition) repeating(text string) bool {
+	const block, fragment, maxMisses = 4096, 32, 4
+	const history = 2 * block
+	for len(text) >= history+d.checked+block {
+		start := history + d.checked
+		previous := text[start-history : start]
+		d.checked += block
+		// Allow four novel fragments out of 128. Require more repeated
+		// output than fits in history so one duplicated passage is safe.
+		misses := 0
+		for i := start; i < start+block; i += fragment {
+			if !strings.Contains(previous, text[i:i+fragment]) {
+				misses++
+				if misses > maxMisses {
+					break
+				}
+			}
+		}
+		if misses > maxMisses {
+			d.streak = 0
+			continue
+		}
+		d.streak++
+		if d.streak == 3 {
+			return true
+		}
+	}
+	return false
 }

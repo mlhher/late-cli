@@ -143,7 +143,9 @@ When retries are exhausted, two guarantees keep the session usable:
 
 `executor.RunLoop` guards against a model repeating itself. After each turn that issues tool calls, it computes a signature: a SHA-256 over every call's tool name, canonicalized arguments (JSON re-marshaled, so key order and whitespace do not matter) and its result. Folding the result in means the same command with different output counts as progress.
 
-A small window of the last `2 × N` signatures (`N` = `-loop-threshold` / `LATE_LOOP_THRESHOLD`, default 5) is checked for period-1 (`A,A,…`) or period-2 (`A,B,A,B,…`) repetition over the last `N` or `2N` turns. On the first detection a one-time `[Loop detected …]` user message is appended to the history; if the very next turn repeats again, `RunLoop` returns `ErrRepeatedToolCalls`, which surfaces as a normal error status in the TUI. Any deviation resets the detector. Only tool-call turns are tracked: repeated text or reasoning without tool calls is not detected. A threshold of `0` disables the feature.
+A small window of the last `2 × N` signatures (`N` = `-loop-threshold` / `LATE_LOOP_THRESHOLD`, default 5) is checked for period-1 (`A,A,…`) or period-2 (`A,B,A,B,…`) repetition over the last `N` or `2N` turns. On the first detection a one-time `[Loop detected …]` user message is appended to the history; if the very next turn repeats again, `RunLoop` returns `ErrRepeatedToolCalls`, which surfaces as a normal error status in the TUI. Any deviation resets the detector.
+
+During a response, Late checks reasoning and visible text separately. It skips tool arguments because files may contain repetitive data. Each 4 KiB block is compared with the preceding 8 KiB. If at least 124 of 128 fragments match in each of three consecutive blocks, Late cancels the request and returns `ErrRepeatingStream` without retrying or saving the partial turn. Detection starts at 20 KiB per field and may miss cycles longer than 8 KiB. Positive thresholds affect only the tool-call turn count. Zero and negative values disable both checks.
 
 ---
 
