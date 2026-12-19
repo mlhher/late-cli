@@ -166,6 +166,60 @@ func serveSSE(w http.ResponseWriter) {
 	fmt.Fprint(w, successSSEBody())
 }
 
+func TestRunLoopStopsRunawayStream(t *testing.T) {
+	// Each pass varies in length and contains a new counter.
+	var passage, loop strings.Builder
+	for i := 0; i < 64; i++ {
+		fmt.Fprintf(&passage, "Reconsider the previous step %02d. ", i)
+	}
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&loop, "%s step %d%s", passage.String(), i, strings.Repeat("!", i%2))
+	}
+	for _, tc := range []struct{ name, delta string }{
+		{"reasoning", `{"reasoning_content":%q}`},
+		{"content", `{"content":%q}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				for rest := loop.String(); len(rest) > 0; {
+					n := min(733, len(rest))
+					delta := fmt.Sprintf(tc.delta, rest[:n])
+					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":%s}]}\n\n", delta)
+					rest = rest[n:]
+				}
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			})
+			sess := newRetryTestSession(t, rs.server.URL)
+			ctx, cancel := runLoopCtx(2, 3*time.Second)
+			defer cancel()
+			_, err := RunLoop(ctx, sess, 2, nil, nil, nil, nil, nil, nil, nil)
+			if !errors.Is(err, ErrRepeatingStream) || !strings.Contains(err.Error(), "repeating "+tc.name) || rs.postCount() != 1 || len(sess.History) != 1 {
+				t.Fatalf("error=%v, requests=%d, history=%d", err, rs.postCount(), len(sess.History))
+			}
+		})
+	}
+}
+
+func TestRunLoopAllowsLongProgress(t *testing.T) {
+	var output strings.Builder
+	for i := 0; i < 10000; i++ {
+		fmt.Fprintf(&output, "item %08d: value %08d; ", i, i*i)
+	}
+	rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `data: {"choices":[{"delta":{"reasoning_content":%q}}],"timings":{"predicted_n":90000}}`, output.String())
+		fmt.Fprint(w, "\n\n", successSSEBody())
+	})
+	sess := newRetryTestSession(t, rs.server.URL)
+	ctx, cancel := runLoopCtx(0, 3*time.Second)
+	defer cancel()
+	res, err := RunLoop(ctx, sess, 1, nil, nil, nil, nil, nil, nil, nil)
+	if err != nil || res != "Hello world" || len(sess.History) != 2 || sess.History[1].ReasoningContent != output.String() {
+		t.Fatalf("long response lost: %q, %v", res, err)
+	}
+}
+
 func TestRunLoopRetriesThenSucceeds(t *testing.T) {
 	var failureServed atomic.Bool
 	rs := newRetryServer(t, func(w http.ResponseWriter, r *http.Request) {
