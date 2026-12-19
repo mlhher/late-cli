@@ -122,7 +122,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Warning: ignoring invalid LATE_LOOP_THRESHOLD %q: %v\n", v, err)
 		}
 	}
-	loopThreshold := flag.Int("loop-threshold", loopThresholdDefault, "Warn, then stop, after this many identical tool-call turns in a row; 0 disables. Env: LATE_LOOP_THRESHOLD")
+	loopThreshold := flag.Int("loop-threshold", loopThresholdDefault, "Identical tool-call turns before warning. Set 0 to disable both tool-call and streaming loop detection. Env: LATE_LOOP_THRESHOLD")
 	saveSubagentHistoriesReq := flag.Bool("save-subagent-histories", false, "Persist subagent histories to disk (overrides session and config).")
 	enableSqzReq := flag.Bool("enable-sqz", false, "Compress bash tool output with the external 'sqz' binary if available.")
 	appendSystemPromptReq := flag.String("append-system-prompt", "", "Append this text to the final system prompt.")

@@ -403,7 +403,7 @@ The threshold N is resolved as CLI flag > environment variable > built-in defaul
 * `--loop-threshold <n>` — identical turns in a row before warning (default: 5)
 * `LATE_LOOP_THRESHOLD` — environment variable, used when the flag is not passed
 
-Setting `0` (or a negative value) disables loop detection.
+Late also stops a response that keeps repeating reasoning or visible text. It skips tool arguments so files can contain repeated data. Set `--loop-threshold 0` or `LATE_LOOP_THRESHOLD=0` to disable both checks for intentional repetition. Negative values also disable both checks.
 
 **If your local model loops often**, check the server settings first, since they are the usual cause:
 

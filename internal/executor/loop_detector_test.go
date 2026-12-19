@@ -180,3 +180,43 @@ func TestLoopNudgeIsRecognisedAsSystemNotice(t *testing.T) {
 		t.Fatal("the loop nudge must be recognised so the TUI does not draw it as a user prompt")
 	}
 }
+
+func TestStreamRepetitionResetsOnProgress(t *testing.T) {
+	// Two repetitive stretches separated by new content must not combine.
+	block := strings.Repeat("a", 4096)
+	text := strings.Repeat(block, 4) + strings.Repeat("b", 4096) + block + block
+	for _, step := range []int{1, 733, len(text)} {
+		var d streamRepetition
+		for i := 0; i < len(text); i += step {
+			if d.repeating(text[:min(i+step, len(text))]) {
+				t.Fatalf("stopped after progress with chunk size %d", step)
+			}
+		}
+		if !d.repeating(text + block) {
+			t.Fatalf("missed sustained repetition with chunk size %d", step)
+		}
+	}
+}
+
+func TestStreamRepetitionToolArgumentsAndOptOut(t *testing.T) {
+	table := strings.Repeat("0x00, ", 8192)
+	args := `{"path":"lut.c","content":"` + table + `"}`
+	consume := func(ctx context.Context, delta common.StreamResult) (*StreamAccumulator, error) {
+		ch := make(chan common.StreamResult, 1)
+		ch <- delta
+		close(ch)
+		return ConsumeStream(ctx, ch, nil, nil)
+	}
+	call := client.ToolCall{Function: client.FunctionCall{Name: "write_file", Arguments: args}}
+	acc, err := consume(context.Background(), common.StreamResult{ToolCalls: []client.ToolCall{call}})
+	if err != nil || len(acc.ToolCalls) != 1 || acc.ToolCalls[0] != call {
+		t.Errorf("lookup table lost: %v", err)
+	}
+	for _, threshold := range []int{0, -1, 1} {
+		ctx := context.WithValue(context.Background(), common.LoopThresholdKey, threshold)
+		acc, err := consume(ctx, common.StreamResult{Content: table, ReasoningContent: table})
+		if (threshold <= 0 && err != nil) || (threshold > 0 && !errors.Is(err, ErrRepeatingStream)) || acc == nil || acc.Content != table || acc.Reasoning != table {
+			t.Errorf("threshold %d: missing output or wrong error: %v", threshold, err)
+		}
+	}
+}
