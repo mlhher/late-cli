@@ -1,6 +1,9 @@
 package mcp
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -202,5 +205,92 @@ func TestGetTools_Sorted(t *testing.T) {
 	}
 	if tools[0].Name() != "a_tool" || tools[1].Name() != "m_tool" || tools[2].Name() != "z_tool" {
 		t.Errorf("GetTools() not sorted alphabetically: %v, %v, %v", tools[0].Name(), tools[1].Name(), tools[2].Name())
+	}
+}
+
+func TestStreamableHTTP_SendsConfiguredHeaders(t *testing.T) {
+	t.Setenv("TEST_MCP_BEARER", "tok-123")
+
+	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "remote", Version: "1"}, nil)
+	type input struct {
+		Q string `json:"q"`
+	}
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ping", Description: "Ping"}, func(_ context.Context, _ *sdkmcp.CallToolRequest, in input) (*sdkmcp.CallToolResult, any, error) {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "pong " + in.Q}}}, nil, nil
+	})
+	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return srv }, &sdkmcp.StreamableHTTPOptions{Stateless: true})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-123" || r.Header.Get("X-Custom") != "yes" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	c := NewClient()
+	defer c.Close()
+
+	cfg := &MCPConfig{McpServers: map[string]MCPServer{
+		"remote": {
+			URL:           ts.URL,
+			TransportType: "streamable-http",
+			Headers: map[string]string{
+				"Authorization": "Bearer ${TEST_MCP_BEARER}",
+				"X-Custom":      "yes",
+			},
+		},
+	}}
+	if err := c.ConnectFromConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("ConnectFromConfig failed: %v", err)
+	}
+	// Verify ConnectFromConfig did not mutate the caller's map in place.
+	if cfg.McpServers["remote"].Headers["Authorization"] != "Bearer ${TEST_MCP_BEARER}" {
+		t.Fatalf("caller Headers map mutated: %q", cfg.McpServers["remote"].Headers["Authorization"])
+	}
+	tool := c.GetTool("remote__ping")
+	if tool == nil {
+		t.Fatalf("expected tool remote__ping, got %v", c.GetTools())
+	}
+	out, err := tool.Execute(context.Background(), []byte(`{"q":"ok"}`))
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if out != "pong ok" {
+		t.Fatalf("output = %q, want %q", out, "pong ok")
+	}
+}
+
+func TestHeaderRoundTripper_OriginBound(t *testing.T) {
+	var gotAuth string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer other.Close()
+
+	client, err := httpClientWithHeaders("https://allowed.example.com/mcp", map[string]string{"Authorization": "Bearer secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Get(other.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if gotAuth != "" {
+		t.Fatalf("leaked Authorization header to different origin: %q", gotAuth)
+	}
+}
+
+func TestMCPServerEqual_Headers(t *testing.T) {
+	a := MCPServer{URL: "https://example.com/mcp", TransportType: "streamable-http", Headers: map[string]string{"Authorization": "Bearer a"}}
+	b := MCPServer{URL: "https://example.com/mcp", TransportType: "streamable-http", Headers: map[string]string{"Authorization": "Bearer b"}}
+	if mcpServerEqual(a, b) {
+		t.Fatal("expected servers with different headers not to be equal")
+	}
+	b.Headers["Authorization"] = "Bearer a"
+	if !mcpServerEqual(a, b) {
+		t.Fatal("expected servers with identical headers to be equal")
 	}
 }

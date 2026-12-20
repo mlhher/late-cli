@@ -7,8 +7,12 @@ import (
 	"fmt"
 	"io"
 	"late/internal/tool"
+	"maps"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -444,6 +448,46 @@ func NewStdioTransportWithStderr(ctx context.Context, command string, args []str
 	}, nil
 }
 
+type headerRoundTripper struct {
+	base    http.RoundTripper
+	scheme  string
+	host    string
+	headers map[string]string
+}
+
+func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := rt.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if req.URL == nil || !strings.EqualFold(req.URL.Scheme, rt.scheme) || !strings.EqualFold(req.URL.Host, rt.host) {
+		return base.RoundTrip(req)
+	}
+	cloned := req.Clone(req.Context())
+	for k, v := range rt.headers {
+		cloned.Header.Set(k, v)
+	}
+	return base.RoundTrip(cloned)
+}
+
+func httpClientWithHeaders(endpoint string, headers map[string]string) (*http.Client, error) {
+	if len(headers) == 0 {
+		return nil, nil
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("invalid endpoint URL %q: %w", endpoint, err)
+	}
+	return &http.Client{
+		Transport: &headerRoundTripper{
+			base:    http.DefaultTransport,
+			scheme:  parsed.Scheme,
+			host:    parsed.Host,
+			headers: maps.Clone(headers),
+		},
+	}, nil
+}
+
 // TransportForServer creates the appropriate mcp.Transport for a server config.
 // Supported transport types:
 //   - "stdio" (default when command is set) — local subprocess via CommandTransport
@@ -457,23 +501,38 @@ func TransportForServer(ctx context.Context, server *MCPServer) (mcp.Transport, 
 		if server.URL == "" {
 			return nil, fmt.Errorf("sse transport requires 'url'")
 		}
+		httpClient, err := httpClientWithHeaders(server.URL, server.Headers)
+		if err != nil {
+			return nil, err
+		}
 		return &mcp.SSEClientTransport{
-			Endpoint: server.URL,
+			Endpoint:   server.URL,
+			HTTPClient: httpClient,
 		}, nil
 	case "streamable-http":
 		if server.URL == "" {
 			return nil, fmt.Errorf("streamable-http transport requires 'url'")
 		}
+		httpClient, err := httpClientWithHeaders(server.URL, server.Headers)
+		if err != nil {
+			return nil, err
+		}
 		return &mcp.StreamableClientTransport{
-			Endpoint: server.URL,
+			Endpoint:   server.URL,
+			HTTPClient: httpClient,
 		}, nil
 	case "stdio":
 		// handled below
 	case "":
 		// Infer from available fields: URL → remote, Command → stdio
 		if server.URL != "" {
+			httpClient, err := httpClientWithHeaders(server.URL, server.Headers)
+			if err != nil {
+				return nil, err
+			}
 			return &mcp.SSEClientTransport{
-				Endpoint: server.URL,
+				Endpoint:   server.URL,
+				HTTPClient: httpClient,
 			}, nil
 		}
 	default:
@@ -513,6 +572,9 @@ func (c *Client) connectServer(ctx context.Context, name string, server MCPServe
 	// detection (here and in Reconcile) isn't sensitive to expansion
 	// producing a different string each reload for the same inputs.
 	desiredConfig := server
+	desiredConfig.Args = slices.Clone(server.Args)
+	desiredConfig.Env = maps.Clone(server.Env)
+	desiredConfig.Headers = maps.Clone(server.Headers)
 
 	c.mu.RLock()
 	_, already := c.sessions[name]
@@ -530,7 +592,11 @@ func (c *Client) connectServer(ctx context.Context, name string, server MCPServe
 		return existing, nil
 	}
 
-	// Expand server variables in server configuration
+	// Clone slice/map fields before expanding so desiredConfig and caller
+	// maps are never mutated in place.
+	server.Args = slices.Clone(server.Args)
+	server.Env = maps.Clone(server.Env)
+	server.Headers = maps.Clone(server.Headers)
 	ExpandServerEnvVars(&server)
 
 	var (
@@ -665,13 +731,8 @@ func mcpServerEqual(a, b MCPServer) bool {
 			return false
 		}
 	}
-	if len(a.Env) != len(b.Env) {
+	if !maps.Equal(a.Env, b.Env) || !maps.Equal(a.Headers, b.Headers) {
 		return false
-	}
-	for k, v := range a.Env {
-		if b.Env[k] != v {
-			return false
-		}
 	}
 	return true
 }

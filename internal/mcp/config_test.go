@@ -103,6 +103,9 @@ func TestExpandServerEnvVars_AllFields(t *testing.T) {
 			"API_KEY": "${TEST_API_KEY}",
 			"STATIC":  "static-value",
 		},
+		Headers: map[string]string{
+			"Authorization": "Bearer ${TEST_API_KEY}",
+		},
 	}
 
 	ExpandServerEnvVars(server)
@@ -121,6 +124,9 @@ func TestExpandServerEnvVars_AllFields(t *testing.T) {
 	}
 	if server.Env["STATIC"] != "static-value" {
 		t.Errorf("expected Env[STATIC] = 'static-value', got %q", server.Env["STATIC"])
+	}
+	if server.Headers["Authorization"] != "Bearer key-123" {
+		t.Errorf("expected Headers[Authorization] = 'Bearer key-123', got %q", server.Headers["Authorization"])
 	}
 }
 
