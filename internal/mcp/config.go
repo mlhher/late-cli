@@ -23,9 +23,10 @@ type MCPServer struct {
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env"`
 	// Remote server (used when URL is set):
-	URL           string `json:"url"`
-	TransportType string `json:"transportType,omitempty"` // "stdio", "sse", or "streamable-http"
-	Disabled      bool   `json:"disabled,omitempty"`
+	URL           string            `json:"url"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	TransportType string            `json:"transportType,omitempty"` // "stdio", "sse", or "streamable-http"
+	Disabled      bool              `json:"disabled,omitempty"`
 	// Dir is set by Late (not serialized from JSON) when a plugin
 	// supplies the server. When non-empty and the transport is stdio,
 	// the subprocess is launched with `cmd.Dir = Dir` so that any
@@ -141,5 +142,9 @@ func ExpandServerEnvVars(server *MCPServer) {
 	// Expand env values
 	for key, value := range server.Env {
 		server.Env[key] = ExpandEnvVars(value)
+	}
+	// Expand header values
+	for key, value := range server.Headers {
+		server.Headers[key] = ExpandEnvVars(value)
 	}
 }
