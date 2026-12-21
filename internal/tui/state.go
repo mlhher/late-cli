@@ -206,10 +206,19 @@ type Model struct {
 	Root    common.Orchestrator
 	Focused common.Orchestrator
 
-	// PluginToolRegistries receives the MCP/inline tool diff carried by
-	// PluginChangeMsg: the subagent tool registry always, plus the root
-	// session registry unless the orchestrator is planner-limited.
+	// PluginToolRegistries receives the raw MCP/inline tool diff carried by
+	// PluginChangeMsg (e.g. the subagent tool registry, plus the root session
+	// registry when RootPluginToolRegistry is not separated for deferred MCP).
 	PluginToolRegistries []*common.ToolRegistry
+
+	// RootPluginToolRegistry, when set, receives the root-partitioned tool diff
+	// (direct small MCP servers + mcp_search/mcp_call + inline tools) separately
+	// from the full raw subagent registry in PluginToolRegistries.
+	RootPluginToolRegistry *common.ToolRegistry
+
+	// OnDeferredMCPPrompt updates the root session's deferred MCP prompt index
+	// when PluginChangeMsg carries a root tool diff.
+	OnDeferredMCPPrompt func(string)
 
 	// Per-Orchestrator states
 	AgentStates map[string]*AppState
@@ -630,10 +639,14 @@ func (m *Model) FindThemeByIndex(i int) *ThemeEntry {
 // a removed or disabled plugin stops advertising its tools immediately,
 // and a newly installed plugin's tools become callable.
 type PluginChangeMsg struct {
-	Commands     []string
-	Themes       []ThemeEntry
-	RemovedTools []string
-	AddedTools   []common.Tool
+	Commands          []string
+	Themes            []ThemeEntry
+	RemovedTools      []string
+	AddedTools        []common.Tool
+	HasRootToolDiff   bool
+	RootRemovedTools  []string
+	RootAddedTools    []common.Tool
+	DeferredMCPPrompt string
 }
 
 // OrchestratorEventMsg is the bridge between Orchestrator goroutines and the TUI loop.

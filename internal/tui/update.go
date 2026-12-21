@@ -461,6 +461,19 @@ func (m Model) updateInternal(msg tea.Msg) (Model, tea.Cmd) {
 				reg.Register(t)
 			}
 		}
+		if msg.HasRootToolDiff {
+			if m.RootPluginToolRegistry != nil {
+				for _, name := range msg.RootRemovedTools {
+					m.RootPluginToolRegistry.Unregister(name)
+				}
+				for _, t := range msg.RootAddedTools {
+					m.RootPluginToolRegistry.Register(t)
+				}
+			}
+			if m.OnDeferredMCPPrompt != nil {
+				m.OnDeferredMCPPrompt(msg.DeferredMCPPrompt)
+			}
+		}
 		m.ShowAutocomplete = false
 		// If the theme picker was open against a stale list, re-clamp the
 		// cursor so the user doesn't see an out-of-range index.

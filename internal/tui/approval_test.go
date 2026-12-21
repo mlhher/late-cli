@@ -342,3 +342,45 @@ func TestStatusBarHintsAtTypedReply(t *testing.T) {
 		t.Fatalf("status bar = %q", bar)
 	}
 }
+
+type stubDeferredMCP struct{ name string }
+
+func (s stubDeferredMCP) Name() string                         { return s.name }
+func (s stubDeferredMCP) Description() string                  { return "" }
+func (s stubDeferredMCP) Parameters() json.RawMessage          { return json.RawMessage(`{}`) }
+func (s stubDeferredMCP) RequiresConfirmation(json.RawMessage) bool { return true }
+func (s stubDeferredMCP) CallString(json.RawMessage) string    { return s.name }
+func (s stubDeferredMCP) Execute(context.Context, json.RawMessage) (string, error) {
+	return "ok", nil
+}
+
+func TestConfirmMiddlewareMCPCallKeysApprovalPerTargetTool(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	callTool := tool.NewMCPCallTool([]common.Tool{
+		stubDeferredMCP{name: "test_grafana__query_prometheus"},
+		stubDeferredMCP{name: "test_apple_notes__delete_note"},
+	})
+	reg := common.NewToolRegistry()
+	reg.Register(callTool)
+
+	// Session-allow test_grafana__query_prometheus via "s"
+	answer := "s"
+	messenger := &mockMessenger{autoConfirm: &answer}
+	runner := TUIConfirmMiddleware(messenger, reg)(func(context.Context, client.ToolCall) (string, error) {
+		return "ran", nil
+	})
+	if _, err := runner(context.Background(), toolCall("mcp_call", map[string]any{"name": "test_grafana__query_prometheus"})); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Same deferred target is now whitelisted
+	if ToolRequiresConfirmation(context.Background(), reg, toolCall("mcp_call", map[string]any{"name": "test_grafana__query_prometheus"})) {
+		t.Fatal("expected test_grafana__query_prometheus to be session-allowed")
+	}
+	// A different deferred target MUST still require confirmation
+	if !ToolRequiresConfirmation(context.Background(), reg, toolCall("mcp_call", map[string]any{"name": "test_apple_notes__delete_note"})) {
+		t.Fatal("approving one deferred MCP tool must not allow other deferred MCP tools")
+	}
+}

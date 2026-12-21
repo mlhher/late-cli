@@ -430,3 +430,34 @@ func TestPluginChangeMsgAppliesToAllPluginToolRegistries(t *testing.T) {
 		t.Errorf("PluginChangeMsg must dismiss autocomplete, got ShowAutocomplete=true")
 	}
 }
+
+func TestPluginChangeMsgAppliesSeparateRootDiffAndDeferredPrompt(t *testing.T) {
+	orch := &mockOrchestrator{}
+	m := NewModel(orch, nil, nil)
+	subReg := common.NewToolRegistry()
+	rootReg := common.NewToolRegistry()
+	m.PluginToolRegistries = []*common.ToolRegistry{subReg}
+	m.RootPluginToolRegistry = rootReg
+	var gotPrompt string
+	m.OnDeferredMCPPrompt = func(s string) { gotPrompt = s }
+
+	rawMCP := pluginChangeFakeTool{name: "notes__list_notes"}
+	searchProxy := pluginChangeFakeTool{name: "mcp_search"}
+
+	m, _ = m.updateInternal(PluginChangeMsg{
+		AddedTools:        []common.Tool{rawMCP},
+		HasRootToolDiff:   true,
+		RootAddedTools:    []common.Tool{searchProxy},
+		DeferredMCPPrompt: "## Deferred MCP Tools",
+	})
+
+	if subReg.Get("notes__list_notes") == nil || subReg.Get("mcp_search") != nil {
+		t.Fatalf("subagent registry should hold raw MCP tool only")
+	}
+	if rootReg.Get("mcp_search") == nil || rootReg.Get("notes__list_notes") != nil {
+		t.Fatalf("root registry should hold deferred proxy tool only")
+	}
+	if gotPrompt != "## Deferred MCP Tools" {
+		t.Fatalf("OnDeferredMCPPrompt got %q", gotPrompt)
+	}
+}

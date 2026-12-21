@@ -9,6 +9,7 @@ import (
 	"late/internal/orchestrator"
 	"late/internal/session"
 	"late/internal/subagent"
+	"late/internal/tool"
 	"late/internal/tui"
 	"os"
 	"strings"
@@ -124,8 +125,6 @@ func NewSubagentOrchestratorWithRegistry(
 		}
 		subagentHistoryPath = path
 	}
-	sess := session.NewSubagentSession(c, subagentHistoryPath, []client.ChatMessage{}, systemPrompt)
-
 	// Register strictly capability-scoped built-in tools (global cap AND spec allowlist)
 	builtinNames := []string{"read_file", "write_file", "target_edit", "bash", "search_content", "find_files"}
 	subagentBuiltins := make(map[string]bool, len(builtinNames))
@@ -140,6 +139,37 @@ func NewSubagentOrchestratorWithRegistry(
 			subagentBuiltins[name] = true
 		}
 	}
+
+	// Collect allowed non-builtin tools before creating the session so large
+	// inherited MCP tool sets can be deferred and indexed in the system prompt.
+	var allowedMCP []common.Tool
+	var otherInherited []common.Tool
+	if toolRegistry != nil {
+		for _, t := range toolRegistry.All() {
+			name := t.Name()
+			if subagent.IsHardBlockedTool(name) {
+				continue
+			}
+			if builtinSet[name] || name == "activate_skill" || name == "skill_read_reference" {
+				continue
+			}
+			origin := ""
+			if o, ok := t.(common.ToolOrigin); ok {
+				origin = o.ToolSource()
+			}
+			if spec.AllowsTool(name, origin) {
+				if origin == "mcp" {
+					allowedMCP = append(allowedMCP, t)
+				} else {
+					otherInherited = append(otherInherited, t)
+				}
+			}
+		}
+	}
+	directMCP, deferredMCP, deferredPrompt := tool.PartitionMCPTools(allowedMCP)
+
+	sess := session.NewSubagentSession(c, subagentHistoryPath, []client.ChatMessage{}, systemPrompt)
+	sess.SetDeferredMCPPrompt(deferredPrompt)
 
 	role := spec.Name
 	if role == "" {
@@ -166,26 +196,15 @@ func NewSubagentOrchestratorWithRegistry(
 		}
 	}
 
-	// Inherit non-builtin tools (MCP, external, plugin, skill scripts) from the
-	// shared subagent tool registry — not the parent's, which lacks them in
-	// planner mode — only when permitted by spec.
-	if toolRegistry != nil {
-		for _, t := range toolRegistry.All() {
-			name := t.Name()
-			if subagent.IsHardBlockedTool(name) {
-				continue
-			}
-			if builtinSet[name] || name == "activate_skill" || name == "skill_read_reference" {
-				continue
-			}
-			origin := ""
-			if o, ok := t.(common.ToolOrigin); ok {
-				origin = o.ToolSource()
-			}
-			if spec.AllowsTool(name, origin) {
-				sess.Registry.Register(t)
-			}
-		}
+	for _, t := range otherInherited {
+		sess.Registry.Register(t)
+	}
+	for _, t := range directMCP {
+		sess.Registry.Register(t)
+	}
+	if len(deferredMCP) > 0 {
+		sess.Registry.Register(tool.NewMCPSearchTool(deferredMCP))
+		sess.Registry.Register(tool.NewMCPCallTool(deferredMCP))
 	}
 
 	// 3. Construct Initial Context

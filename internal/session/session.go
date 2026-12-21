@@ -22,7 +22,9 @@ type Session struct {
 	client                *client.Client
 	HistoryPath           string
 	History               []client.ChatMessage
+	promptMu              sync.RWMutex
 	systemPrompt          string
+	deferredMCPPrompt     string
 	useTools              bool
 	skipMetadata          bool   // when true, no top-level .meta.json sidecar is written (subagents)
 	workingDir            string // absolute path of the directory where the session was started (project folder)
@@ -271,8 +273,8 @@ func (s *Session) StartStream(ctx context.Context, extraBody map[string]any, onC
 
 	// Prepare messages with system prompt
 	messages := make([]client.ChatMessage, 0, len(s.History)+1)
-	if s.systemPrompt != "" {
-		messages = append(messages, client.ChatMessage{Role: "system", Content: client.TextContent(s.systemPrompt)})
+	if sysPrompt := s.SystemPrompt(); sysPrompt != "" {
+		messages = append(messages, client.ChatMessage{Role: "system", Content: client.TextContent(sysPrompt)})
 	}
 	// Sanitize per request: a history interrupted mid-tool-run (crash, fatal
 	// stream error) can end with assistant tool_calls that never got results,
@@ -470,9 +472,28 @@ func (s *Session) StartNewConversation() error {
 	return nil
 }
 
-// SystemPrompt returns the system prompt for this session
+// SystemPrompt returns the system prompt for this session, including any
+// deferred MCP tool index attached after bootstrap or live tool refreshes.
 func (s *Session) SystemPrompt() string {
-	return s.systemPrompt
+	s.promptMu.RLock()
+	base := s.systemPrompt
+	deferred := s.deferredMCPPrompt
+	s.promptMu.RUnlock()
+	if deferred == "" {
+		return base
+	}
+	if strings.TrimSpace(base) == "" {
+		return deferred
+	}
+	return strings.TrimRight(base, "\n") + "\n\n" + deferred
+}
+
+// SetDeferredMCPPrompt updates the deferred MCP tool index appended to the
+// session's system prompt. Safe to call concurrently with StartStream.
+func (s *Session) SetDeferredMCPPrompt(section string) {
+	s.promptMu.Lock()
+	s.deferredMCPPrompt = strings.TrimSpace(section)
+	s.promptMu.Unlock()
 }
 
 func (s *Session) saveAndNotify() error {

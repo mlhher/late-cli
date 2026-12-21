@@ -22,7 +22,7 @@ var flagGroups = []struct {
 	{"System prompt", []string{"system-prompt", "system-prompt-file", "append-system-prompt", "inject-cwd", "inject-subagents", "gemma-thinking"}, ""},
 	{"Model & streaming", []string{"logit-bias", "suppress-thinking-words", "max-stream-retries", "loop-threshold"}, ""},
 	{"Subagents", []string{"enable-subagents", "limit-orchestrator-as-planner", "subagent-max-turns", "subagent-logit-bias", "save-subagent-histories", "max-async-subagents", "auto-switch-view-on-spawn"}, ""},
-	{"Tools", []string{"use-tools", "enable-bash", "enable-images", "enable-sqz"}, ""},
+	{"Tools", []string{"use-tools", "enable-bash", "enable-images", "enable-sqz", "defer-mcp-tools"}, ""},
 	{"Supervision & safety", []string{"ask-for-user-approval", "i-promise-i-have-backups-and-will-not-file-issues", "yolo"},
 		"ask-for-user-approval and i-promise-... (alias: yolo) are mutually exclusive: pass at most one. The default\n  (ask-for-user-approval) can be changed by adding a \"permission-mode\"\n  entry to late's config.json with one of the values above."},
 }
