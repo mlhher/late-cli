@@ -1253,6 +1253,7 @@ func routedSubagentGetsSubagentBias(routedModel, defaultSubagentModel, orchestra
 func buildMiddlewares(pluginManager *plugin.PluginManager, p tui.Messenger, registry *common.ToolRegistry) []common.ToolMiddleware {
 	mws := []common.ToolMiddleware{}
 	if pluginManager != nil {
+		pluginManager.SetToolRegistry(registry)
 		mws = append(mws, pluginManager.BuildHookMiddlewares(func(ctx context.Context, tc client.ToolCall) bool {
 			return tui.ToolRequiresConfirmation(ctx, registry, tc)
 		})...)
@@ -1364,7 +1365,7 @@ func (s *pluginToolSync) refresh(p *tea.Program, mcpClient *mcp.Client, pluginMa
 // prompt index synchronously as servers connect during bootstrap, ensuring
 // large servers stay deferred before bootstrapReady closes.
 func syncSessionMCPTools(sess *session.Session, mcpClient *mcp.Client, enabledTools map[string]bool, prev *[]string) {
-	if sess == nil || mcpClient == nil {
+	if sess == nil || mcpClient == nil || !sess.UseTools() {
 		return
 	}
 	var allMCP []common.Tool
@@ -1818,7 +1819,7 @@ func buildRegistries(c *client.Client, historyPath string, history []client.Chat
 		subagentRegistry.Register(t)
 		pluginToolNames = append(pluginToolNames, t.Name())
 	}
-	if !limitPlanner {
+	if !limitPlanner && useTools {
 		directMCP, deferredMCP, deferredPrompt := tool.PartitionMCPTools(mcpTools)
 		sess.SetDeferredMCPPrompt(deferredPrompt)
 		for _, t := range directMCP {

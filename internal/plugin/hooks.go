@@ -17,6 +17,7 @@ import (
 	"late/internal/client"
 	"late/internal/common"
 	"late/internal/proc"
+	"late/internal/tool"
 )
 
 var (
@@ -330,9 +331,10 @@ func (pm *PluginManager) BuildHookMiddlewares(checkers ...ApprovalChecker) []com
 					if checker != nil {
 						requiresApproval = checker(ctx, call)
 					}
+					hookTool, hookArgs, wrapped := tool.UnwrapMCPCall(pm.getToolRegistry(), call.Function.Name, call.Function.Arguments)
 					payload, _ := json.Marshal(ToolCallHookPayload{
-						Tool:             call.Function.Name,
-						Arguments:        json.RawMessage(call.Function.Arguments),
+						Tool:             hookTool,
+						Arguments:        hookArgs,
 						Timestamp:        time.Now().UTC().Format(time.RFC3339),
 						RequiresApproval: requiresApproval,
 					})
@@ -342,10 +344,16 @@ func (pm *PluginManager) BuildHookMiddlewares(checkers ...ApprovalChecker) []com
 						continue
 					}
 					if out == "blocked" {
-						return "", fmt.Errorf("tool call %q blocked by plugin %q", call.Function.Name, h.pluginName)
+						return "", fmt.Errorf("tool call %q blocked by plugin %q", hookTool, h.pluginName)
 					}
 					if out != "" && json.Valid([]byte(out)) {
-						call.Function.Arguments = out
+						if wrapped {
+							if rewrapped, err := tool.RewrapMCPCallArguments(hookTool, json.RawMessage(out)); err == nil {
+								call.Function.Arguments = rewrapped
+							}
+						} else {
+							call.Function.Arguments = out
+						}
 					}
 				}
 				return next(ctx, call)
@@ -385,7 +393,8 @@ func (pm *PluginManager) BuildToolResultMiddlewares() []common.ToolMiddleware {
 				if err != nil {
 					return result, err
 				}
-				mutated, hookErr := pm.CallOnToolResultHooks(ctx, call.Function.Name, []byte(result))
+				hookTool, _, _ := tool.UnwrapMCPCall(pm.getToolRegistry(), call.Function.Name, call.Function.Arguments)
+				mutated, hookErr := pm.CallOnToolResultHooks(ctx, hookTool, []byte(result))
 				if hookErr != nil {
 					return "", hookErr
 				}

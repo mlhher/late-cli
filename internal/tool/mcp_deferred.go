@@ -494,6 +494,56 @@ func ApprovalKeyForTool(t common.Tool, fallbackName string, args json.RawMessage
 	return fallbackName
 }
 
+// UnwrapMCPCall inspects a tool invocation and, when it calls mcp_call with a
+// non-empty target name, returns the canonical target MCP tool name (resolved
+// via reg when available, like ApprovalKeyForTool), the inner JSON arguments
+// (defaulting to "{}"), and wrapped=true. Non-mcp_call or malformed payloads
+// return the original name and arguments with wrapped=false.
+func UnwrapMCPCall(reg *common.ToolRegistry, name, rawArgs string) (targetName string, targetArgs json.RawMessage, wrapped bool) {
+	if name != "mcp_call" {
+		return name, json.RawMessage(rawArgs), false
+	}
+	var p struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &p); err != nil {
+		return name, json.RawMessage(rawArgs), false
+	}
+	target := strings.TrimSpace(p.Name)
+	if target == "" {
+		return name, json.RawMessage(rawArgs), false
+	}
+	if reg != nil {
+		if callTool, ok := reg.Get("mcp_call").(*MCPCallTool); ok {
+			if resolved, err := resolveDeferredTool(target, callTool.byName, callTool.byBare); err == nil {
+				target = resolved.Name()
+			}
+		}
+	}
+	inner := p.Arguments
+	if len(inner) == 0 || string(inner) == "null" {
+		inner = json.RawMessage(`{}`)
+	}
+	return target, inner, true
+}
+
+// RewrapMCPCallArguments rebuilds an mcp_call JSON payload with the given
+// target tool name and updated inner arguments JSON.
+func RewrapMCPCallArguments(targetName string, updatedArgs json.RawMessage) (string, error) {
+	b, err := json.Marshal(struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}{
+		Name:      targetName,
+		Arguments: updatedArgs,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 func (t *MCPCallTool) CallString(args json.RawMessage) string {
 	if name := MCPCallTargetName(args); name != "" {
 		return fmt.Sprintf("Calling MCP tool '%s'...", name)

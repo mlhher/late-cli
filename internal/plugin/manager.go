@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"fmt"
+	"late/internal/common"
 	"late/internal/skill"
 	"os"
 	"path/filepath"
@@ -27,6 +28,25 @@ type PluginManager struct {
 	// SetDiagnostics calls: the LAST sink wins (it replaces the previous).
 	diagSink func(msg string)
 	diagMu   sync.RWMutex
+
+	toolRegMu    sync.RWMutex
+	toolRegistry *common.ToolRegistry
+}
+
+// SetToolRegistry attaches the active tool registry so onToolCall/onToolResult
+// hooks can canonicalize deferred mcp_call targets (e.g. resolving a bare name
+// to its namespaced server__tool form).
+func (pm *PluginManager) SetToolRegistry(reg *common.ToolRegistry) {
+	pm.toolRegMu.Lock()
+	pm.toolRegistry = reg
+	pm.toolRegMu.Unlock()
+}
+
+func (pm *PluginManager) getToolRegistry() *common.ToolRegistry {
+	pm.toolRegMu.RLock()
+	reg := pm.toolRegistry
+	pm.toolRegMu.RUnlock()
+	return reg
 }
 
 // NewPluginManager creates a new PluginManager for the given plugins directory.

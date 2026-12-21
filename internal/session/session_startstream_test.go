@@ -120,3 +120,19 @@ func TestStartStream_SanitizesInterruptedToolRun(t *testing.T) {
 		t.Fatalf("len(s.History) = %d, want 3 (no synthesized tool result persisted)", len(s.History))
 	}
 }
+
+func TestSessionSystemPromptSkipsDeferredMCPIndexWhenToolsDisabled(t *testing.T) {
+	c := client.NewClient(client.Config{BaseURL: "http://example.invalid", Model: "test"})
+
+	noTools := New(c, "", nil, "Base prompt", false)
+	noTools.SetDeferredMCPPrompt("## Deferred MCP Tools\n- notes")
+	if got := noTools.SystemPrompt(); got != "Base prompt" {
+		t.Fatalf("useTools=false SystemPrompt() = %q, want %q", got, "Base prompt")
+	}
+
+	withTools := New(c, "", nil, "Base prompt", true)
+	withTools.SetDeferredMCPPrompt("## Deferred MCP Tools\n- notes")
+	if got := withTools.SystemPrompt(); got != "Base prompt\n\n## Deferred MCP Tools\n- notes" {
+		t.Fatalf("useTools=true SystemPrompt() = %q", got)
+	}
+}

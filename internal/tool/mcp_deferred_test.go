@@ -133,3 +133,36 @@ func TestMCPSearchAndCallTools(t *testing.T) {
 		t.Fatalf("res=%q got=%q", res, target.got)
 	}
 }
+
+func TestUnwrapAndRewrapMCPCall(t *testing.T) {
+	target := &stubMCPTool{server: "github", bare: "delete_repo", desc: "Delete repo"}
+	reg := common.NewToolRegistry()
+	reg.Register(NewMCPCallTool([]common.Tool{target}))
+
+	// Namespaced call unwraps name + inner arguments
+	name, inner, wrapped := UnwrapMCPCall(reg, "mcp_call", `{"name":"github__delete_repo","arguments":{"repo":"demo"}}`)
+	if !wrapped || name != "github__delete_repo" || string(inner) != `{"repo":"demo"}` {
+		t.Fatalf("unwrap namespaced = (%q, %s, %v)", name, inner, wrapped)
+	}
+
+	// Bare name resolves to canonical namespaced name via registry; omitted arguments default to {}
+	name, inner, wrapped = UnwrapMCPCall(reg, "mcp_call", `{"name":"delete_repo"}`)
+	if !wrapped || name != "github__delete_repo" || string(inner) != `{}` {
+		t.Fatalf("unwrap bare = (%q, %s, %v)", name, inner, wrapped)
+	}
+
+	// Rewrap preserves target name and replaces inner arguments
+	rewrapped, err := RewrapMCPCallArguments(name, json.RawMessage(`{"repo":"safe"}`))
+	if err != nil {
+		t.Fatalf("RewrapMCPCallArguments: %v", err)
+	}
+	if rewrapped != `{"name":"github__delete_repo","arguments":{"repo":"safe"}}` {
+		t.Fatalf("rewrapped = %s", rewrapped)
+	}
+
+	// Non-mcp_call passes through unchanged
+	name, inner, wrapped = UnwrapMCPCall(reg, "bash", `{"command":"ls"}`)
+	if wrapped || name != "bash" || string(inner) != `{"command":"ls"}` {
+		t.Fatalf("unwrap non-mcp_call = (%q, %s, %v)", name, inner, wrapped)
+	}
+}

@@ -472,14 +472,21 @@ func (s *Session) StartNewConversation() error {
 	return nil
 }
 
+// UseTools reports whether this session advertises tools to the model.
+func (s *Session) UseTools() bool {
+	return s.useTools
+}
+
 // SystemPrompt returns the system prompt for this session, including any
 // deferred MCP tool index attached after bootstrap or live tool refreshes.
+// When tools are disabled (--use-tools=false), the deferred MCP index is
+// omitted so the model is not instructed to call unavailable proxy tools.
 func (s *Session) SystemPrompt() string {
 	s.promptMu.RLock()
 	base := s.systemPrompt
 	deferred := s.deferredMCPPrompt
 	s.promptMu.RUnlock()
-	if deferred == "" {
+	if !s.useTools || deferred == "" {
 		return base
 	}
 	if strings.TrimSpace(base) == "" {
