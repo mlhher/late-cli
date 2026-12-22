@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -370,19 +371,28 @@ func TestResolveProjectSubagentsDirsDeduplicatesRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// At repo root: only one directory should be returned.
-	atRoot := ResolveProjectSubagentsDirs(repoDir)
-	if len(atRoot) != 1 {
-		t.Fatalf("expected 1 dir at repo root, got %v", atRoot)
+	resolved, err := filepath.EvalSymlinks(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(resolved, ".late", "subagents")
+
+	// The repo root has one directory, also when it is reached through a symlink.
+	roots := []string{repoDir}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repoDir, link); err == nil {
+		roots = append(roots, link)
+	}
+	for _, root := range roots {
+		if got := ResolveProjectSubagentsDirs(root); len(got) != 1 || got[0] != shared {
+			t.Errorf("dirs at %s = %v, want [%s]", root, got, shared)
+		}
 	}
 
-	// Inside nested subdir: repo root first, then nested subdir.
-	atSub := ResolveProjectSubagentsDirs(subDir)
-	if len(atSub) != 2 {
-		t.Fatalf("expected 2 dirs inside nested subdir, got %v", atSub)
-	}
-	if !strings.HasPrefix(atSub[0], repoDir) || !strings.Contains(atSub[1], filepath.Join("nested", "pkg")) {
-		t.Errorf("unexpected order: %v", atSub)
+	// Inside a nested folder: the repo root first, then the folder itself.
+	want := []string{shared, filepath.Join(subDir, ".late", "subagents")}
+	if got := ResolveProjectSubagentsDirs(subDir); !slices.Equal(got, want) {
+		t.Errorf("dirs in a nested folder = %v, want %v", got, want)
 	}
 }
 

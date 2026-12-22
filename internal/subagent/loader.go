@@ -240,40 +240,21 @@ func ResolveProjectSubagentsDirs(cwd string) []string {
 		cwd = wd
 	}
 
-	var candidates []string
-	if root, ok := git.RepoRoot(cwd); ok && root != "" {
-		candidates = append(candidates, filepath.Join(root, ".late", "subagents"))
+	if abs, err := filepath.Abs(cwd); err == nil {
+		cwd = abs
 	}
-	candidates = append(candidates, filepath.Join(cwd, ".late", "subagents"))
-
-	var out []string
-	for _, cand := range candidates {
-		absCand, err := filepath.Abs(cand)
-		if err == nil {
-			cand = filepath.Clean(absCand)
-		} else {
-			cand = filepath.Clean(cand)
-		}
-
-		dup := false
-		candInfo, candErr := os.Stat(cand)
-		for _, prev := range out {
-			if prev == cand {
-				dup = true
-				break
-			}
-			if candErr == nil {
-				if prevInfo, prevErr := os.Stat(prev); prevErr == nil && os.SameFile(candInfo, prevInfo) {
-					dup = true
-					break
-				}
-			}
-		}
-		if !dup {
-			out = append(out, cand)
-		}
+	own := filepath.Join(cwd, ".late", "subagents")
+	root, ok := git.RepoRoot(cwd)
+	if !ok {
+		return []string{own}
 	}
-	return out
+	shared := filepath.Join(root, ".late", "subagents")
+	// Git resolves symlinks, so the same folder can have two paths. Compare the
+	// parents too: the subagent directories may not exist yet.
+	if sameDir(root, cwd) || sameDir(shared, own) {
+		return []string{shared}
+	}
+	return []string{shared, own}
 }
 
 // DiscoverDefault loads built-ins, user-global, and (unless project-local
