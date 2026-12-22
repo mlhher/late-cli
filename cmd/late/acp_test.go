@@ -266,6 +266,7 @@ type acpTestClient struct {
 	down     atomic.Bool
 	noVision atomic.Bool
 	waiting  chan struct{}
+	early    []map[string]any // read ahead of the next receive
 }
 
 func startACPTest(t *testing.T) (*acpTestClient, string) {
@@ -354,12 +355,36 @@ func (c *acpTestClient) request(method string, params any, onRequest func(map[st
 	c.nextID++
 	id := float64(c.nextID)
 	c.send(map[string]any{"id": id, "method": method, "params": params})
-	return c.receive(id, onRequest)
+	resp, before := c.receive(id, onRequest)
+	if method == "session/new" && resp["error"] == nil {
+		c.awaitCommands()
+	}
+	return resp, before
+}
+
+// awaitCommands waits for the command list that follows a new session. The
+// server sends it after the response, so a quick prompt could finish first.
+// The next receive returns the messages read here.
+func (c *acpTestClient) awaitCommands() {
+	c.t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case msg := <-c.msgs:
+			c.early = append(c.early, msg)
+			if len(updatesOfKind([]map[string]any{msg}, "available_commands_update")) > 0 {
+				return
+			}
+		case <-timeout:
+			c.t.Fatal("no command list after session/new")
+		}
+	}
 }
 
 func (c *acpTestClient) receive(id float64, onRequest func(map[string]any) any) (map[string]any, []map[string]any) {
 	c.t.Helper()
-	var before []map[string]any
+	before := c.early
+	c.early = nil
 	timeout := time.After(10 * time.Second)
 	for {
 		select {
