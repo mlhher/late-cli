@@ -1253,14 +1253,16 @@ func routedSubagentGetsSubagentBias(routedModel, defaultSubagentModel, orchestra
 func buildMiddlewares(pluginManager *plugin.PluginManager, p tui.Messenger, registry *common.ToolRegistry) []common.ToolMiddleware {
 	mws := []common.ToolMiddleware{}
 	if pluginManager != nil {
-		pluginManager.SetToolRegistry(registry)
-		mws = append(mws, pluginManager.BuildHookMiddlewares(func(ctx context.Context, tc client.ToolCall) bool {
-			return tui.ToolRequiresConfirmation(ctx, registry, tc)
+		mws = append(mws, pluginManager.BuildHookMiddlewares(plugin.ToolHookOptions{
+			Registry: registry,
+			RequiresApproval: func(ctx context.Context, tc client.ToolCall) bool {
+				return tui.ToolRequiresConfirmation(ctx, registry, tc)
+			},
 		})...)
 	}
 	mws = append(mws, tui.TUIConfirmMiddleware(p, registry))
 	if pluginManager != nil {
-		mws = append(mws, pluginManager.BuildToolResultMiddlewares()...)
+		mws = append(mws, pluginManager.BuildToolResultMiddlewares(registry)...)
 	}
 	return mws
 }

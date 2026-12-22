@@ -291,8 +291,11 @@ func (pm *PluginManager) fanout(ctx context.Context, eventType string, stdinFor 
 	wg.Wait()
 }
 
-// ApprovalChecker reports whether a tool call requires user confirmation/approval.
-type ApprovalChecker func(ctx context.Context, call client.ToolCall) bool
+// ToolHookOptions binds each middleware chain to its own agent.
+type ToolHookOptions struct {
+	Registry         *common.ToolRegistry
+	RequiresApproval func(context.Context, client.ToolCall) bool
+}
 
 // BuildHookMiddlewares returns one common.ToolMiddleware per enabled plugin
 // that declares OnToolCall hooks. Each middleware runs its plugin's scripts
@@ -302,7 +305,7 @@ type ApprovalChecker func(ctx context.Context, call client.ToolCall) bool
 // string "blocked", in which case the middleware aborts the chain with an
 // error.
 //
-// An optional ApprovalChecker can be provided to populate the "requires_approval"
+// RequiresApproval can be provided to populate the "requires_approval"
 // boolean in the hook payload before each script executes.
 //
 // hook contract (per script, in declaration order):
@@ -311,14 +314,14 @@ type ApprovalChecker func(ctx context.Context, call client.ToolCall) bool
 //   - literal stdout "blocked" → call is vetoed, next() is SKIPPED, error
 //     returned. The veto wins even if earlier scripts mutated arguments;
 //     this is the recommended way to write "block dangerous commands" hooks.
-func (pm *PluginManager) BuildHookMiddlewares(checkers ...ApprovalChecker) []common.ToolMiddleware {
+func (pm *PluginManager) BuildHookMiddlewares(options ...ToolHookOptions) []common.ToolMiddleware {
 	hooks := pm.snapshotHooks("tool-call")
 	if len(hooks) == 0 {
 		return nil
 	}
-	var checker ApprovalChecker
-	if len(checkers) > 0 {
-		checker = checkers[0]
+	var opts ToolHookOptions
+	if len(options) > 0 {
+		opts = options[0]
 	}
 
 	mws := make([]common.ToolMiddleware, 0, len(hooks))
@@ -328,10 +331,10 @@ func (pm *PluginManager) BuildHookMiddlewares(checkers ...ApprovalChecker) []com
 			return func(ctx context.Context, call client.ToolCall) (string, error) {
 				for _, script := range h.scripts {
 					requiresApproval := false
-					if checker != nil {
-						requiresApproval = checker(ctx, call)
+					if opts.RequiresApproval != nil {
+						requiresApproval = opts.RequiresApproval(ctx, call)
 					}
-					hookTool, hookArgs, wrapped := tool.UnwrapMCPCall(pm.getToolRegistry(), call.Function.Name, call.Function.Arguments)
+					hookTool, hookArgs, wrapped := tool.UnwrapMCPCall(opts.Registry, call.Function.Name, call.Function.Arguments)
 					payload, _ := json.Marshal(ToolCallHookPayload{
 						Tool:             hookTool,
 						Arguments:        hookArgs,
@@ -385,7 +388,11 @@ func (pm *PluginManager) CallOnSessionStartHooks() {
 // hooks are skipped and the original error passes through unchanged.
 // A hook that returns "blocked" generates a veto error visible to the
 // LLM caller as the tool error message.
-func (pm *PluginManager) BuildToolResultMiddlewares() []common.ToolMiddleware {
+func (pm *PluginManager) BuildToolResultMiddlewares(registries ...*common.ToolRegistry) []common.ToolMiddleware {
+	var registry *common.ToolRegistry
+	if len(registries) > 0 {
+		registry = registries[0]
+	}
 	return []common.ToolMiddleware{
 		func(next common.ToolRunner) common.ToolRunner {
 			return func(ctx context.Context, call client.ToolCall) (string, error) {
@@ -393,7 +400,7 @@ func (pm *PluginManager) BuildToolResultMiddlewares() []common.ToolMiddleware {
 				if err != nil {
 					return result, err
 				}
-				hookTool, _, _ := tool.UnwrapMCPCall(pm.getToolRegistry(), call.Function.Name, call.Function.Arguments)
+				hookTool, _, _ := tool.UnwrapMCPCall(registry, call.Function.Name, call.Function.Arguments)
 				mutated, hookErr := pm.CallOnToolResultHooks(ctx, hookTool, []byte(result))
 				if hookErr != nil {
 					return "", hookErr

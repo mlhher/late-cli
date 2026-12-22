@@ -378,7 +378,7 @@ func TestBuildHookMiddlewares_RequiresApproval(t *testing.T) {
 		return call.Function.Name == "dangerous_tool"
 	}
 
-	mws := pm.BuildHookMiddlewares(checker)
+	mws := pm.BuildHookMiddlewares(ToolHookOptions{RequiresApproval: checker})
 	if len(mws) != 1 {
 		t.Fatalf("expected 1 middleware, got %d", len(mws))
 	}
@@ -668,7 +668,6 @@ func TestHooksUnwrapDeferredMCPCall(t *testing.T) {
 		hookTestMCPTool{name: "github__delete_repo", bare: "delete_repo"},
 		hookTestMCPTool{name: "github__get_repo", bare: "get_repo"},
 	}))
-	pm.SetToolRegistry(reg)
 
 	callCapture := filepath.Join(pluginDir, "call_payload.json")
 	resultCapture := filepath.Join(pluginDir, "result_payload.json")
@@ -696,8 +695,12 @@ esac
 	p.Path = pluginDir
 	pm.Add(p)
 
-	callMWs := pm.BuildHookMiddlewares()
-	resMWs := pm.BuildToolResultMiddlewares()
+	callMWs := pm.BuildHookMiddlewares(ToolHookOptions{Registry: reg})
+	resMWs := pm.BuildToolResultMiddlewares(reg)
+	// Building a worker must not change the root hooks' bare-name resolution.
+	worker := common.NewToolRegistry()
+	pm.BuildHookMiddlewares(ToolHookOptions{Registry: worker})
+	pm.BuildToolResultMiddlewares(worker)
 	if len(callMWs) != 1 || len(resMWs) != 1 {
 		t.Fatalf("expected 1 call mw and 1 result mw, got %d / %d", len(callMWs), len(resMWs))
 	}
