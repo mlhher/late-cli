@@ -26,6 +26,7 @@ type Skill struct {
 	Path         string
 	Metadata     SkillMetadata
 	Instructions string
+	NoScripts    bool // instruction-only skill; do not register scripts/ as tools
 }
 
 // LoadSkill loads a skill from the specified directory.

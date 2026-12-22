@@ -319,5 +319,13 @@ func (t FinishTodoTool) Execute(ctx context.Context, args json.RawMessage) (stri
 func (t FinishTodoTool) RequiresConfirmation(args json.RawMessage) bool { return false }
 func (t FinishTodoTool) CallString(args json.RawMessage) string {
 	todoText := getToolParam(args, "todo_text")
+	if todoText == "" {
+		var p struct {
+			Index *int `json:"todo_index"`
+		}
+		if json.Unmarshal(args, &p) == nil && p.Index != nil {
+			return fmt.Sprintf("Finishing todo #%d", *p.Index)
+		}
+	}
 	return fmt.Sprintf("Finishing todo: %s", truncate(todoText, 50))
 }

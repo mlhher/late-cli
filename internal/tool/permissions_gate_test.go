@@ -6,6 +6,7 @@ import (
 	"late/internal/trust"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -506,6 +507,34 @@ func TestSaveAllowedTool_PreservesEntriesWhenProjectLocalDisabled(t *testing.T) 
 		}
 		if strings.TrimSpace(entry.SavedAt) == "" {
 			t.Errorf("entry %q: expected non-empty saved_at", name)
+		}
+	}
+}
+
+func TestRequiresConfirmationIgnoringAllowList(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX commands")
+	}
+	t.Chdir(t.TempDir())
+	sandboxApprovalEnv(t)
+	if err := SaveAllowedCommand("touch saved.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args           string
+		normal, strict bool
+	}{
+		{`{"command":"ls"}`, false, false},
+		{`{"command":"touch saved.txt"}`, false, true},
+		{`{"command":"rm x"}`, true, true},
+		{`not json`, true, true},
+	} {
+		sh := &ShellTool{}
+		if got := sh.RequiresConfirmation([]byte(tc.args)); got != tc.normal {
+			t.Errorf("%s: RequiresConfirmation = %t", tc.args, got)
+		}
+		if got := sh.RequiresConfirmationIgnoringAllowList([]byte(tc.args)); got != tc.strict {
+			t.Errorf("%s: ignoring allowlist = %t", tc.args, got)
 		}
 	}
 }

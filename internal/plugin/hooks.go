@@ -290,6 +290,13 @@ func (pm *PluginManager) fanout(ctx context.Context, eventType string, stdinFor 
 	wg.Wait()
 }
 
+// CallBlockedError reports a tool call that an onToolCall hook stopped.
+type CallBlockedError struct{ Tool, Plugin string }
+
+func (e *CallBlockedError) Error() string {
+	return fmt.Sprintf("tool call %q blocked by plugin %q", e.Tool, e.Plugin)
+}
+
 // ApprovalChecker reports whether a tool call requires user confirmation/approval.
 type ApprovalChecker func(ctx context.Context, call client.ToolCall) bool
 
@@ -342,7 +349,7 @@ func (pm *PluginManager) BuildHookMiddlewares(checkers ...ApprovalChecker) []com
 						continue
 					}
 					if out == "blocked" {
-						return "", fmt.Errorf("tool call %q blocked by plugin %q", call.Function.Name, h.pluginName)
+						return "", &CallBlockedError{Tool: call.Function.Name, Plugin: h.pluginName}
 					}
 					if out != "" && json.Valid([]byte(out)) {
 						call.Function.Arguments = out
@@ -359,8 +366,8 @@ func (pm *PluginManager) BuildHookMiddlewares(checkers ...ApprovalChecker) []com
 // CallOnSessionStartHooks fires OnSessionStart hooks for all enabled plugins
 // in parallel. Each hook receives an empty JSON object on stdin (the
 // documented contract); errors are logged but never fatal.
-func (pm *PluginManager) CallOnSessionStartHooks() {
-	pm.fanout(context.Background(), "session-start", func(pluginDir, script, pluginName string) []byte {
+func (pm *PluginManager) CallOnSessionStartHooks(ctx context.Context) {
+	pm.fanout(ctx, "session-start", func(pluginDir, script, pluginName string) []byte {
 		return []byte("{}")
 	})
 }

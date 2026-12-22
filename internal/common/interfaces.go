@@ -3,6 +3,7 @@ package common
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"late/internal/client"
 	"time"
 )
@@ -12,6 +13,10 @@ type ToolRunner func(ctx context.Context, tc client.ToolCall) (string, error)
 
 // ToolMiddleware wraps a ToolRunner, allowing interception of tool execution.
 type ToolMiddleware func(next ToolRunner) ToolRunner
+
+// ErrImageUnsupported reports that the model server rejected an image. The
+// message that carried it has been removed from the conversation.
+var ErrImageUnsupported = errors.New("model does not support images")
 
 // Orchestrator defines the interface for an agentic conversation manager.
 type Orchestrator interface {

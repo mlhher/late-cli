@@ -142,20 +142,22 @@ func (t ActivateSkillTool) Execute(ctx context.Context, args json.RawMessage) (s
 		return fmt.Sprintf("Skill '%s' not found", params.Name), nil
 	}
 
-	// Register scripts as tools
-	scriptsDir := filepath.Join(s.Path, "scripts")
-	if entries, err := os.ReadDir(scriptsDir); err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				scriptPath := filepath.Join(scriptsDir, entry.Name())
-				st := ScriptTool{
-					SkillName:  params.Name,
-					ScriptName: entry.Name(),
-					ScriptPath: scriptPath,
-				}
-				t.Reg.Register(st)
-				if t.SubagentReg != nil {
-					t.SubagentReg.Register(st)
+	// Register scripts as tools unless disabled for instruction-only skills.
+	if !s.NoScripts {
+		scriptsDir := filepath.Join(s.Path, "scripts")
+		if entries, err := os.ReadDir(scriptsDir); err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					scriptPath := filepath.Join(scriptsDir, entry.Name())
+					st := ScriptTool{
+						SkillName:  params.Name,
+						ScriptName: entry.Name(),
+						ScriptPath: scriptPath,
+					}
+					t.Reg.Register(st)
+					if t.SubagentReg != nil {
+						t.SubagentReg.Register(st)
+					}
 				}
 			}
 		}

@@ -145,7 +145,7 @@ func TestExamplePlugin_AllAPIs(t *testing.T) {
 
 	// 8. Hooks
 	// 8a. onSessionStart
-	pm.CallOnSessionStartHooks()
+	pm.CallOnSessionStartHooks(t.Context())
 
 	// 8b. onMessageSend: normal message passes through, special tag is transformed
 	normalMsg := pm.HookedMessage(ctx, "Hello world")

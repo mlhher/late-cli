@@ -25,7 +25,6 @@ import (
 	"late/internal/client"
 	appconfig "late/internal/config"
 	"late/internal/mcp"
-	"late/internal/pathutil"
 	"late/internal/plugin"
 	"late/internal/session"
 	"late/internal/subagent"
@@ -46,6 +45,9 @@ import (
 // the first back-quoted word as the flag's value name, which would advertise
 // this boolean flag as taking an argument.
 const askForUserApprovalUsage = "Require explicit user approval before running potentially dangerous commands (default; overrides config.json permission-mode)."
+
+// enableImagesUsage is shared by late and late acp.
+const enableImagesUsage = "Force-enable image attachments even if the backend does not advertise vision support."
 
 // pluginInlineTool adapts a plugin.InlineTool (defined in internal/plugin/tools.go)
 // into a common.Tool so the CLI's session registry can dispatch invocations to
@@ -103,25 +105,13 @@ func main() {
 	subagentMaxTurns := flag.Int("subagent-max-turns", 500, "Maximum turns per subagent.")
 	// LATE_MAX_STREAM_RETRIES optionally overrides the default retry budget
 	// for LLM stream errors; an explicit -max-stream-retries flag wins over it.
-	maxStreamRetriesDefault := executor.DefaultMaxStreamRetries
-	if v := os.Getenv("LATE_MAX_STREAM_RETRIES"); v != "" {
-		if parsed, err := strconv.Atoi(v); err == nil {
-			maxStreamRetriesDefault = parsed
-		} else {
-			fmt.Fprintf(os.Stderr, "Warning: ignoring invalid LATE_MAX_STREAM_RETRIES %q: %v\n", v, err)
-		}
-	}
+	maxStreamRetriesDefault := envInt("LATE_MAX_STREAM_RETRIES", executor.DefaultMaxStreamRetries)
+
 	maxStreamRetries := flag.Int("max-stream-retries", maxStreamRetriesDefault, "Retries for LLM stream errors with backoff; 0 disables. Env: LATE_MAX_STREAM_RETRIES")
 	// LATE_LOOP_THRESHOLD optionally overrides the default loop-detection
 	// threshold; an explicit -loop-threshold flag wins over it.
-	loopThresholdDefault := executor.DefaultLoopThreshold
-	if v := os.Getenv("LATE_LOOP_THRESHOLD"); v != "" {
-		if parsed, err := strconv.Atoi(v); err == nil {
-			loopThresholdDefault = parsed
-		} else {
-			fmt.Fprintf(os.Stderr, "Warning: ignoring invalid LATE_LOOP_THRESHOLD %q: %v\n", v, err)
-		}
-	}
+	loopThresholdDefault := envInt("LATE_LOOP_THRESHOLD", executor.DefaultLoopThreshold)
+
 	loopThreshold := flag.Int("loop-threshold", loopThresholdDefault, "Identical tool-call turns before warning. Set 0 to disable both tool-call and streaming loop detection. Env: LATE_LOOP_THRESHOLD")
 	saveSubagentHistoriesReq := flag.Bool("save-subagent-histories", false, "Persist subagent histories to disk (overrides session and config).")
 	enableSqzReq := flag.Bool("enable-sqz", false, "Compress bash tool output with the external 'sqz' binary if available.")
@@ -132,7 +122,7 @@ func main() {
 	askForUserApprovalReq := flag.Bool("ask-for-user-approval", false, askForUserApprovalUsage)
 	safeMode := flag.Bool("safe-mode", false, "ignore every project-local .late source (plugins, skills, MCP servers, allowlists); never prompt")
 	trustFolder := flag.Bool("trust-folder", false, "mark the current folder as trusted, load .late normally; never prompt")
-	enableImagesReq := flag.Bool("enable-images", false, "Force-enable image attachments even if the backend does not advertise vision support.")
+	enableImagesReq := flag.Bool("enable-images", false, enableImagesUsage)
 	continueReq := flag.Bool("continue", false, "Resume the most recently updated session, regardless of which project directory it was started in.")
 	continueProjectReq := flag.Bool("continue-project", false, "Resume the most recently updated session for the current project (git repo root of the working directory, or the working directory outside a repo); mutually exclusive with -continue.")
 	showCWDReq := flag.Bool("show-cwd", true, "Show the git branch / working directory in the status bar.")
@@ -311,28 +301,23 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", trustNotice)
 	}
 
-	projectPluginsDir := filepath.Join(cwd, common.LateProjectPluginsDir())
+	// Global plugins are always discovered; only the project-local directory is
+	// gated on trust. This single guard is what stops project plugins, their
+	// skills, hooks, inline tools, slash commands, themes and MCP servers all
+	// at once.
+	projectPluginsDir := ""
+	if !safeModeActive {
+		projectPluginsDir = filepath.Join(cwd, common.LateProjectPluginsDir())
+	}
 
 	// Plugin command handler — dispatches before TUI startup
 	var pluginManager *plugin.PluginManager
 	if flag.NArg() > 0 && flag.Arg(0) == "plugin" {
-		pluginsDir, err := common.LatePluginsDir()
+		pm, err := discoverPlugins(projectPluginsDir)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to get plugins directory: %v\n", err)
-		} else {
-			pm := plugin.NewPluginManager(pluginsDir)
-			// Global plugins are always discovered; only the project-local
-			// directory is gated on trust. This single guard is what stops
-			// project plugins, their skills, hooks, inline tools, slash
-			// commands, themes and MCP servers all at once.
-			if !safeModeActive {
-				if _, err := os.Stat(projectPluginsDir); err == nil {
-					pm.SetProjectDir(projectPluginsDir)
-				}
-			}
-			if err := pm.Discover(); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to discover plugins: %v\n", err)
-			}
+			fmt.Fprintf(os.Stderr, "Warning: failed to discover plugins: %v\n", err)
+		}
+		if pm != nil {
 			pluginManager = pm
 			if plugin.HandlePluginCommand(pm, flag.Args()[1:]) {
 				return
@@ -371,11 +356,7 @@ func main() {
 	} else if envPrompt := os.Getenv("LATE_SYSTEM_PROMPT"); envPrompt != "" {
 		systemPrompt = envPrompt
 	} else {
-		content, _ := assets.PromptsFS.ReadFile("prompts/instruction-orchestrator.md")
-		systemPrompt = common.ApplyOptionalSection(string(content), "batch", batchSpawnEnabled)
-		systemPrompt = common.ApplyOptionalSection(systemPrompt, "single", !batchSpawnEnabled)
-		systemPrompt = common.ApplyOptionalSection(systemPrompt, "planner", *limitPlannerReq)
-		systemPrompt = common.ApplyOptionalSection(systemPrompt, "default", !*limitPlannerReq)
+		systemPrompt = defaultOrchestratorPrompt(batchSpawnEnabled, *limitPlannerReq)
 	}
 
 	systemPrompt = injectSubagentsSection(systemPrompt, subagentRegistry.FormatOrchestratorSection(), *injectSubagentsReq && enableSubagents && *useToolsReq)
@@ -449,73 +430,14 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to load MCP config: %v\n", err)
 	}
 
-	// Plugin discovery and surface registration
-	var (
-		skillsDir string
-		skillsErr error
-	)
+	// Plugin discovery and surface registration. The manager is kept even with
+	// zero plugins so command dispatch and hooks remain safely available.
 	if pluginManager == nil {
-		pluginsDir, err := common.LatePluginsDir()
-		if err == nil {
-			pm := plugin.NewPluginManager(pluginsDir)
-			// Set the project-local dir only when this folder is trusted:
-			// see the trust gate above. Global plugins are unaffected.
-			if !safeModeActive {
-				if _, statErr := os.Stat(projectPluginsDir); statErr == nil {
-					pm.SetProjectDir(projectPluginsDir)
-				}
-			}
-			if err := pm.Discover(); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to discover plugins: %v\n", err)
-			} else {
-				// Keep the manager even with zero plugins so plugin command
-				// dispatch and hooks remain safely available.
-				pluginManager = pm
-				// Reconcile skill links even when this project has no plugins.
-				skillsDir, skillsErr = pathutil.LateSkillsDir()
-				if skillsErr == nil {
-					if err := pm.RegisterPluginSkills(skillsDir); err != nil {
-						fmt.Fprintf(os.Stderr, "Warning: failed to register plugin skills: %v\n", err)
-					}
-				}
-				if pm.Count() > 0 {
-					// Connect plugin MCP servers
-					pluginMCP := pm.BuildMCPConfigMap()
-					if len(pluginMCP) > 0 && config == nil {
-						config = &mcp.MCPConfig{McpServers: make(map[string]mcp.MCPServer)}
-					}
-					if len(pluginMCP) > 0 && config != nil {
-						for name, srv := range pluginMCP {
-							config.McpServers[name] = mcp.MCPServer{
-								Command:       srv.Command,
-								Args:          srv.Args,
-								Env:           srv.Env,
-								URL:           srv.URL,
-								TransportType: srv.TransportType,
-								Disabled:      srv.Disabled,
-								Dir:           srv.Dir,
-							}
-						}
-					}
-				}
-			}
-		}
+		pluginManager = loadPlugins(projectPluginsDir)
+		config = withPluginMCP(config, pluginManager)
 	}
 
-	enabledTools := make(map[string]bool)
-	if appConfig != nil {
-		for toolName, enabled := range appConfig.EnabledTools {
-			enabledTools[toolName] = enabled
-		}
-	}
-	enabledExternalTools := make(map[string]common.ExternalTool)
-	if appConfig != nil {
-		for name, externalTool := range appConfig.EnabledExternalTools {
-			if strings.TrimSpace(name) != "" && strings.TrimSpace(externalTool.Path) != "" {
-				enabledExternalTools[name] = externalTool
-			}
-		}
-	}
+	enabledTools, enabledExternalTools := configuredTools(appConfig)
 
 	// Parse explicit user logit bias overrides if provided
 	var explicitUserLogitBias map[string]int
@@ -572,23 +494,7 @@ func main() {
 	}
 
 	// Initialize Core Components
-	resolvedOpenAIConfig := appconfig.ResolveOpenAISettings(appConfig)
-	resolvedClientConfig := client.Config{
-		BaseURL:      resolvedOpenAIConfig.BaseURL,
-		APIKey:       resolvedOpenAIConfig.APIKey,
-		Model:        resolvedOpenAIConfig.Model,
-		EnableImages: *enableImagesReq,
-		LogitBias:    explicitUserLogitBias,
-		AppVersion:   common.Version,
-	}
-	if appConfig != nil {
-		if setting, ok := appConfig.GetModelForAgent("orchestrator"); ok {
-			resolvedClientConfig.BaseURL = setting.URL
-			resolvedClientConfig.APIKey = setting.Key
-			resolvedClientConfig.Model = setting.Model
-		}
-	}
-	resolvedSubagentConfig := appconfig.ResolveSubagentSettings(appConfig, resolvedOpenAIConfig)
+	_, planner, worker := modelSettings(appConfig)
 
 	// Resolve the todos side pane: closed until the first todos are created
 	// (then it opens by itself), unless config.json "show-todo-pane" says
@@ -597,97 +503,19 @@ func main() {
 	autoOpenTodoPane := appConfig.AutoOpenTodoPane()
 
 	// Validate --suppress-thinking-words: only allowed in homogeneous setups
-	if err := validateSuppressThinkingWords(*suppressThinkingWordsReq, resolvedClientConfig.Model, resolvedSubagentConfig.Model, appConfig, subagentRegistry); err != nil {
+	if err := validateSuppressThinkingWords(*suppressThinkingWordsReq, planner.Model, worker.Model, appConfig, subagentRegistry); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: --suppress-thinking-words is currently only supported when orchestrator and subagents use the same model: %v\n", err)
 		os.Exit(1)
 	}
 
-	c := client.NewClient(resolvedClientConfig)
-	// An explicit context-size-tokens declaration wins over discovery: it is
-	// applied BEFORE any request (and before DiscoverBackend can run) and
-	// the client never lets a probe result clobber it. Without it the
-	// context size stays -1 for providers that never advertise their window,
-	// and the predictive compaction heuristic stays dark. Declared on the
-	// root client; the subagent client below mirrors its own routed entry.
-	if appConfig != nil {
-		if setting, ok := appConfig.GetModelForAgent("orchestrator"); ok {
-			if ctxSize, ok := setting.ContextSizeOverride(); ok {
-				c.SetContextSize(ctxSize)
-			}
-		} else if appConfig.ContextSizeTokens > 0 {
-			// Single-model setups have no agent_models entry: the top-level
-			// declaration still reaches the client instead of being silently
-			// dropped.
-			c.SetContextSize(appConfig.ContextSizeTokens)
-		}
-	}
-
-	// Initialize Subagent Client
-	subagentClient := c
-	if len(explicitSubagentLogitBias) > 0 || len(explicitUserLogitBias) > 0 ||
-		resolvedSubagentConfig.BaseURL != resolvedClientConfig.BaseURL ||
-		resolvedSubagentConfig.APIKey != resolvedClientConfig.APIKey ||
-		resolvedSubagentConfig.Model != resolvedClientConfig.Model {
-		subagentClient = client.NewClient(client.Config{
-			BaseURL:      resolvedSubagentConfig.BaseURL,
-			APIKey:       resolvedSubagentConfig.APIKey,
-			Model:        resolvedSubagentConfig.Model,
-			EnableImages: *enableImagesReq,
-			LogitBias:    explicitSubagentLogitBias,
-			AppVersion:   common.Version,
-		})
-		if appConfig != nil {
-			if setting, ok := appConfig.GetModelForAgent("subagent"); ok {
-				if ctxSize, ok := setting.ContextSizeOverride(); ok {
-					subagentClient.SetContextSize(ctxSize)
-				}
-			} else if appConfig.ContextSizeTokens > 0 {
-				// Same single-model fallback as the root client: the
-				// subagent shares the declared window unless it has its
-				// own routed entry.
-				subagentClient.SetContextSize(appConfig.ContextSizeTokens)
-			}
-		}
-	}
+	c, subagentClient := modelClients(planner, worker, *enableImagesReq, explicitUserLogitBias, explicitSubagentLogitBias)
 
 	// Flag overrides
 	if !*enableBashReq {
 		enabledTools["bash"] = false
 	}
 
-	var mcpTools []tool.Tool
-	// MCP tool names are now namespaced as "{server}__{tool}" (sanitized —
-	// e.g. "graph-rag__list_files"). For backwards compatibility with
-	// configs that disable tools by bare name (e.g. "list_files": false),
-	// we check the namespaced name first, then fall back to the bare name
-	// so existing configs keep working without modification.
-	//
-	// usedToolNames records every name registered below (MCP first, then
-	// inline) so inline tools are deduped against MCP names too — without
-	// this, a plugin's inline tool can silently overwrite an MCP-backed
-	// tool that sanitizes to the same namespaced name.
-	usedToolNames := make(map[string]bool)
-	for _, t := range mcpClient.GetTools() {
-		if mcpToolEnabled(t, enabledTools) {
-			mcpTools = append(mcpTools, t)
-			usedToolNames[t.Name()] = true
-		}
-	}
-
-	var inlineTools []pluginInlineTool
-	// Register inline plugin tools (declared in the manifest's `late.tools`
-	// field). Each inline tool is run as a local script via runHook and
-	// hooks into the same ToolMiddleware chain as MCP-backed tools so
-	// onToolCall hooks, confirmations, and tool-result reporting all work
-	// uniformly for plugin-declared tools.
-	if pluginManager != nil {
-		for _, t := range pluginManager.GetInlineTools(usedToolNames) {
-			if !toolEnabled(enabledTools, t.Name) {
-				continue
-			}
-			inlineTools = append(inlineTools, pluginInlineTool{name: t.Name, description: t.Description, parameters: t.Parameters, runner: t.Runner})
-		}
-	}
+	mcpTools, inlineTools := extensionTools(mcpClient, pluginManager, enabledTools)
 
 	sess, subagentTools, pluginToolNames := buildRegistries(c, historyPath, history, systemPrompt, *useToolsReq, enabledTools, enabledExternalTools, mcpTools, inlineTools, *limitPlannerReq)
 	if loadedSessionMeta != nil {
@@ -776,7 +604,7 @@ func main() {
 			// Either both biases or none should be sent: only pass logit biases
 			// if the switched model matches the configured orchestrator model.
 			var bias map[string]int
-			if setting.Model == resolvedClientConfig.Model {
+			if setting.Model == planner.Model {
 				bias = c.LogitBias()
 			}
 			sess.SetClient(newModelClient(ctx, setting, *enableImagesReq, bias))
@@ -802,17 +630,8 @@ func main() {
 		})
 	}
 	model.SetSubagents(tuiSubagents)
-	model.DefaultSubagentModel = resolvedSubagentConfig.Model
-
-	if appConfig != nil {
-		if setting, ok := appConfig.GetModelForAgent("orchestrator"); ok {
-			model.ModelName = setting.Model
-		} else {
-			model.ModelName = resolvedOpenAIConfig.Model
-		}
-	} else {
-		model.ModelName = resolvedOpenAIConfig.Model
-	}
+	model.DefaultSubagentModel = worker.Model
+	model.ModelName = planner.Model
 	model.SubagentInfo = model.FormatSubagentInfo()
 
 	// Register plugin command handler + message hook into the TUI.
@@ -853,7 +672,7 @@ func main() {
 	// runs once, before the orchestrator is dispatched, so plugin scripts
 	// can warm caches, register tools, or print startup announcements.
 	if pluginManager != nil {
-		pluginManager.CallOnSessionStartHooks()
+		pluginManager.CallOnSessionStartHooks(context.Background())
 	}
 
 	model.ShowCWD = *showCWDReq
@@ -1012,26 +831,11 @@ func main() {
 			return "", fmt.Errorf("unknown agent type: %s", agentType)
 		}
 
-		var (
-			routedSetting appconfig.ModelSetting
-			hasRoute      bool
-		)
-		if appConfig != nil {
-			if setting, ok := appConfig.GetModelForAgent(agentType); ok {
-				routedSetting = setting
-				hasRoute = true
-			} else if spec.Model != "" {
-				if setting, ok := appConfig.GetModelByRef(spec.Model); ok {
-					routedSetting = setting
-					hasRoute = true
-				}
-			}
-		}
-
+		routedSetting, hasRoute := workerRoute(appConfig, agentType, spec.Model)
 		currentSubagentClient := subagentClient
 		if hasRoute {
 			var biasForSubagent map[string]int
-			if routedSubagentGetsSubagentBias(routedSetting.Model, resolvedSubagentConfig.Model, resolvedClientConfig.Model, *suppressThinkingWordsReq) {
+			if routedSubagentGetsSubagentBias(routedSetting.Model, worker.Model, planner.Model, *suppressThinkingWordsReq) {
 				biasForSubagent = subagentClient.LogitBias()
 			}
 			currentSubagentClient = newModelClient(ctx, routedSetting, *enableImagesReq, biasForSubagent)
@@ -1071,15 +875,7 @@ func main() {
 		}
 
 		res, err := child.Execute("")
-		if err != nil {
-			return "", err
-		}
-
-		if child.IsStopRequested() {
-			return fmt.Sprintf("The subagent task was explicitly cancelled by the user. Final output before cancellation:\n\n%s", res), nil
-		}
-
-		return fmt.Sprintf("The subagent successfully completed its task. Final result:\n\n%s", res), nil
+		return workerResult(res, err, err == nil && child.IsStopRequested())
 	}
 
 	registerSpawnTool(sess, *enableSubagentsReq, *limitPlannerReq, batchSpawnEnabled,
@@ -1123,7 +919,71 @@ func initialBootstrapStatus(loadErr error) string {
 	return ""
 }
 
-func newModelClient(ctx context.Context, setting appconfig.ModelSetting, enableImages bool, logitBias map[string]int) *client.Client {
+func envInt(name string, fallback int) int {
+	if v := os.Getenv(name); v != "" {
+		n, err := strconv.Atoi(v)
+		if err == nil {
+			return n
+		}
+		fmt.Fprintf(os.Stderr, "Warning: ignoring invalid %s %q: %v\n", name, v, err)
+	}
+	return fallback
+}
+
+// defaultOrchestratorPrompt renders the built-in orchestrator prompt.
+func defaultOrchestratorPrompt(batchSpawnEnabled, limitPlanner bool) string {
+	content, _ := assets.PromptsFS.ReadFile("prompts/instruction-orchestrator.md")
+	prompt := common.ApplyOptionalSection(string(content), "batch", batchSpawnEnabled)
+	prompt = common.ApplyOptionalSection(prompt, "single", !batchSpawnEnabled)
+	prompt = common.ApplyOptionalSection(prompt, "planner", limitPlanner)
+	return common.ApplyOptionalSection(prompt, "default", !limitPlanner)
+}
+
+func configuredTools(cfg *appconfig.Config) (map[string]bool, map[string]common.ExternalTool) {
+	enabled := make(map[string]bool)
+	external := make(map[string]common.ExternalTool)
+	if cfg != nil {
+		for name, on := range cfg.EnabledTools {
+			enabled[name] = on
+		}
+		for name, t := range cfg.EnabledExternalTools {
+			if strings.TrimSpace(name) != "" && strings.TrimSpace(t.Path) != "" {
+				external[name] = t
+			}
+		}
+	}
+	return enabled, external
+}
+
+// Resolve workers from the original defaults before applying a planner route.
+func modelSettings(cfg *appconfig.Config) (def, planner, worker appconfig.ModelSetting) {
+	base := appconfig.ResolveOpenAISettings(cfg)
+	sub := appconfig.ResolveSubagentSettings(cfg, base)
+	def = appconfig.ModelSetting{URL: base.BaseURL, Key: base.APIKey, Model: base.Model}
+	if cfg != nil {
+		def.ContextSizeTokens = cfg.ContextSizeTokens
+	}
+	planner = def
+	if setting, ok := cfg.GetModelForAgent("orchestrator"); ok {
+		planner = setting
+	}
+	worker = appconfig.ModelSetting{URL: sub.BaseURL, Key: sub.APIKey, Model: sub.Model, ContextSizeTokens: def.ContextSizeTokens}
+	if setting, ok := cfg.GetModelForAgent("subagent"); ok {
+		worker.ContextSizeTokens = setting.ContextSizeTokens
+	}
+	return def, planner, worker
+}
+
+// Startup must not probe either endpoint until the UI or ACP session is ready.
+func modelClients(planner, worker appconfig.ModelSetting, images bool, plannerBias, workerBias map[string]int) (*client.Client, *client.Client) {
+	root := configuredModelClient(planner, images, plannerBias)
+	if len(plannerBias) == 0 && len(workerBias) == 0 && worker.URL == planner.URL && worker.Key == planner.Key && worker.Model == planner.Model {
+		return root, root
+	}
+	return root, configuredModelClient(worker, images, workerBias)
+}
+
+func configuredModelClient(setting appconfig.ModelSetting, enableImages bool, logitBias map[string]int) *client.Client {
 	c := client.NewClient(client.Config{
 		BaseURL:      setting.URL,
 		APIKey:       setting.Key,
@@ -1132,16 +992,34 @@ func newModelClient(ctx context.Context, setting appconfig.ModelSetting, enableI
 		LogitBias:    logitBias,
 		AppVersion:   common.Version,
 	})
-	// An explicit context-size-tokens declaration must be applied BEFORE
-	// DiscoverBackend: the setter marks the value explicit, so discovery
-	// still identifies the backend but never overwrites the declared
-	// window. Applied after the (harmless) constructor either way — the
-	// guard inside DiscoverBackend makes the ordering race-free.
+	// Apply explicit context limits before discovery so probes cannot overwrite them.
 	if ctxSize, ok := setting.ContextSizeOverride(); ok {
 		c.SetContextSize(ctxSize)
 	}
+	return c
+}
+
+func newModelClient(ctx context.Context, setting appconfig.ModelSetting, enableImages bool, logitBias map[string]int) *client.Client {
+	c := configuredModelClient(setting, enableImages, logitBias)
 	c.DiscoverBackend(ctx)
 	return c
+}
+
+func workerRoute(cfg *appconfig.Config, agentType, specModel string) (appconfig.ModelSetting, bool) {
+	if setting, ok := cfg.GetModelForAgent(agentType); ok {
+		return setting, true
+	}
+	return cfg.GetModelByRef(specModel)
+}
+
+func workerResult(result string, err error, stopped bool) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	if stopped {
+		return fmt.Sprintf("The subagent task was explicitly cancelled by the user. Final output before cancellation:\n\n%s", result), nil
+	}
+	return fmt.Sprintf("The subagent successfully completed its task. Final result:\n\n%s", result), nil
 }
 
 // injectSubagentsSection adds the "## Available Subagents" list (roster lines
@@ -1180,19 +1058,11 @@ func validateSuppressThinkingWords(suppressThinkingWords bool, orchestratorModel
 	// where it is unset but never used.
 	usesDefaultSubagentModel := false
 	for _, sub := range subagentRegistry.All() {
-		if setting, ok := appConfig.GetModelForAgent(sub.Name); ok {
+		if setting, ok := workerRoute(appConfig, sub.Name, sub.Model); ok {
 			if setting.Model != orchestratorModel {
 				return fmt.Errorf("subagent %q uses a different model (%q vs %q)", sub.Name, setting.Model, orchestratorModel)
 			}
 			continue
-		}
-		if appConfig != nil && sub.Model != "" {
-			if setting, ok := appConfig.GetModelByRef(sub.Model); ok {
-				if setting.Model != orchestratorModel {
-					return fmt.Errorf("subagent %q uses a different model (%q vs %q)", sub.Name, setting.Model, orchestratorModel)
-				}
-				continue
-			}
 		}
 		usesDefaultSubagentModel = true
 	}
@@ -1259,31 +1129,14 @@ func (s *pluginToolSync) refresh(p *tea.Program, mcpClient *mcp.Client, pluginMa
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	used := make(map[string]bool)
-	var added []common.Tool
-	for _, t := range mcpClient.GetTools() {
-		if !mcpToolEnabled(t, enabledTools) {
-			continue
-		}
+	added, inline := extensionTools(mcpClient, pluginManager, enabledTools)
+	for _, t := range inline {
 		added = append(added, t)
-		used[t.Name()] = true
 	}
 
 	var cmds []string
 	var entries []tui.ThemeEntry
 	if pluginManager != nil {
-		for _, t := range pluginManager.GetInlineTools(used) {
-			if !toolEnabled(enabledTools, t.Name) {
-				continue
-			}
-			added = append(added, pluginInlineTool{
-				name:        t.Name,
-				description: t.Description,
-				parameters:  t.Parameters,
-				runner:      t.Runner,
-			})
-		}
-
 		cmds = pluginManager.PluginCommands()
 		pluginThemes := pluginManager.AllThemes()
 		if len(pluginThemes) > 0 {

@@ -215,3 +215,38 @@ func TestRunCommand_AfterCleanupIsKilledAndStopped(t *testing.T) {
 		t.Fatalf("runScript took %v after CleanupCommands, expected immediate kill", elapsed)
 	}
 }
+
+// A caller can observe a failed command even when the model gets it as text.
+func TestCommandToolsMarkFailure(t *testing.T) {
+	dir := t.TempDir()
+	script := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for name, tc := range map[string]struct {
+		body   string
+		failed bool
+	}{
+		"success":  {"exit 0", false},
+		"exit":     {"exit 3", true},
+		"time out": {"sleep 30", true},
+	} {
+		path := script(strings.ReplaceAll(name, " ", ""), tc.body)
+		for kind, tool := range map[string]common.Tool{
+			"external": NewExternalBinaryTool("x", path, ""),
+			"script":   ScriptTool{SkillName: "s", ScriptName: "x", ScriptPath: path},
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				var failed bool
+				_, err := tool.Execute(WithFailureFlag(t.Context(), &failed), json.RawMessage(`{"timeout":1}`))
+				if (failed || err != nil) != tc.failed {
+					t.Errorf("failed = %t, err = %v, want failure %t", failed, err, tc.failed)
+				}
+			})
+		}
+	}
+}

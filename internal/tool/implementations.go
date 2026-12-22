@@ -14,6 +14,20 @@ import (
 	"late/internal/tool/ast"
 )
 
+// Some tool failures are model-facing output, not Go errors. Let the
+// caller observe those failures without changing the model's transcript.
+type failureKey struct{}
+
+func WithFailureFlag(ctx context.Context, failed *bool) context.Context {
+	return context.WithValue(ctx, failureKey{}, failed)
+}
+
+func MarkFailed(ctx context.Context) {
+	if failed, ok := ctx.Value(failureKey{}).(*bool); ok {
+		*failed = true
+	}
+}
+
 // ReadFileTool reads content from a file.
 type ReadFileTool struct {
 	LastReads map[string]ReadState
@@ -177,6 +191,20 @@ func (t *ShellTool) getAnalyzer(cwd string) CommandAnalyzer {
 	platform := ast.CurrentPlatform()
 	allowed, _ := LoadAllAllowedCommands()
 	return newASTAnalyzer(platform, cwd, allowed)
+}
+
+// RequiresConfirmationIgnoringAllowList reports whether a command needs
+// approval under the built-in rules alone. Clients with their own permission
+// modes use it so Late's saved command grants cannot bypass their decision.
+func (t *ShellTool) RequiresConfirmationIgnoringAllowList(args json.RawMessage) bool {
+	var params struct {
+		Command string `json:"command"`
+		Cwd     string `json:"cwd"`
+	}
+	if err := json.Unmarshal(args, &params); err != nil {
+		return true
+	}
+	return newASTAnalyzer(ast.CurrentPlatform(), params.Cwd, map[string]map[string]bool{}).Analyze(params.Command).NeedsConfirmation
 }
 
 // SaveToAllowList persists a command to the allow-list. Defaults to local scope.

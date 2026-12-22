@@ -359,6 +359,12 @@ func (pm *PluginManager) RegisterPluginSkills(skillsDir string) error {
 					_, _ = fmt.Fprintf(os.Stderr, "Warning: failed to create parent dir for plugin skill %s: %v\n", namespacedName, err)
 					continue
 				}
+				// Leave a correct link alone: another Late process may be
+				// loading its skills through it right now.
+				if target, err := os.Readlink(linkName); err == nil && target == sk.Path {
+					keep[namespacedName] = true
+					continue
+				}
 				if _, err := os.Lstat(linkName); err == nil {
 					os.Remove(linkName)
 				}
