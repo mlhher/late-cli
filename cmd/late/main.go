@@ -91,6 +91,13 @@ func (p pluginInlineTool) CallString(args json.RawMessage) string {
 }
 
 func main() {
+	// `late acp` speaks the Agent Client Protocol on stdio and never starts
+	// the terminal UI. It dispatches before flag parsing so nothing writes
+	// to stdout first.
+	if len(os.Args) > 1 && os.Args[1] == "acp" {
+		os.Exit(runACP(os.Args[2:], os.Stdin, os.Stdout))
+	}
+
 	// Parse flags
 	helpReq := flag.Bool("help", false, "Show this help and exit.")
 	systemPromptReq := flag.String("system-prompt", "", "Replace the built-in system prompt with this text.")
