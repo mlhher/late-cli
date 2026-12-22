@@ -1,14 +1,23 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Set once: requests that outlive a test still read it.
+func init() { remoteCloseTimeout = 100 * time.Millisecond }
 
 // truncateOutput replicates the truncation logic in ToolAdapter.Execute so it
 // can be tested independently without a live MCP server.
@@ -269,7 +278,7 @@ func TestHeaderRoundTripper_OriginBound(t *testing.T) {
 	}))
 	defer other.Close()
 
-	client, err := httpClientWithHeaders("https://allowed.example.com/mcp", map[string]string{"Authorization": "Bearer secret"})
+	client, err := remoteHTTPClient("https://allowed.example.com/mcp", map[string]string{"Authorization": "Bearer secret"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,5 +301,205 @@ func TestMCPServerEqual_Headers(t *testing.T) {
 	b.Headers["Authorization"] = "Bearer a"
 	if !mcpServerEqual(a, b) {
 		t.Fatal("expected servers with identical headers to be equal")
+	}
+}
+
+// A connect deadline must stop servers that hang without ending the streams of
+// servers that connected in time.
+func TestConnectDeadlineSparesConnectedServers(t *testing.T) {
+	newServer := func(*http.Request) *sdkmcp.Server {
+		srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ok", Version: "1"}, nil)
+		sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ping"}, func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
+			return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "pong"}}}, nil, nil
+		})
+		return srv
+	}
+	hanging := newHangingServer(t, nil)
+	for kind, handler := range map[string]http.Handler{
+		"sse":             sdkmcp.NewSSEHandler(newServer, nil),
+		"streamable-http": sdkmcp.NewStreamableHTTPHandler(newServer, nil),
+	} {
+		t.Run(kind, func(t *testing.T) {
+			healthy := httptest.NewServer(handler)
+			t.Cleanup(healthy.Close)
+			c := NewClient()
+			t.Cleanup(func() { _ = c.Close() })
+			ctx, expire := context.WithCancel(t.Context())
+			defer expire()
+			var mu sync.Mutex
+			failed := map[string]bool{}
+			_ = c.ConnectFromConfigConcurrent(ctx, &MCPConfig{McpServers: map[string]MCPServer{
+				"ok":   {URL: healthy.URL, TransportType: kind},
+				"hang": {URL: hanging.URL, TransportType: kind},
+			}}, func(r ServerConnectResult) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Name == "ok" {
+					expire()
+				}
+				failed[r.Name] = r.Err != nil
+			})
+			if failed["ok"] || !failed["hang"] {
+				t.Fatalf("failed = %v", failed)
+			}
+			tools := c.GetTools()
+			if len(tools) != 1 {
+				t.Fatalf("tools = %v", tools)
+			}
+			if out, err := tools[0].Execute(t.Context(), []byte(`{}`)); err != nil || out != "pong" {
+				t.Fatalf("call after the deadline: %q, %v", out, err)
+			}
+		})
+	}
+}
+
+// newHangingServer accepts requests and never answers them. Requests go to
+// next, if given, until hang is set.
+func newHangingServer(t *testing.T, next http.Handler, hang ...*atomic.Bool) *httptest.Server {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if next != nil && !hang[0].Load() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		<-release
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	return srv
+}
+
+func TestToolCallStopsWhenServerHangs(t *testing.T) {
+	remote := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ok", Version: "1"}, nil)
+	sdkmcp.AddTool(remote, &sdkmcp.Tool{Name: "ping"}, func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
+		return &sdkmcp.CallToolResult{}, nil, nil
+	})
+	var hang atomic.Bool
+	srv := newHangingServer(t, sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return remote }, &sdkmcp.StreamableHTTPOptions{Stateless: true}), &hang)
+	c := NewClient()
+	if err := c.ConnectFromConfig(t.Context(), &MCPConfig{McpServers: map[string]MCPServer{"ok": {URL: srv.URL, TransportType: "streamable-http"}}}); err != nil {
+		t.Fatal(err)
+	}
+	hang.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.GetTools()[0].Execute(ctx, []byte(`{}`))
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled call reported success")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled call is still blocked")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = c.Close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close is still blocked")
+	}
+}
+
+// The client must also give up on the requests that it stops waiting for.
+// Otherwise each one keeps a goroutine and a connection until the server answers.
+func TestAbandonedRequestsEnd(t *testing.T) {
+	remote := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ok", Version: "1"}, nil)
+	sdkmcp.AddTool(remote, &sdkmcp.Tool{Name: "ping"}, func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
+		return &sdkmcp.CallToolResult{}, nil, nil
+	})
+	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return remote }, nil)
+	arrived, left := make(chan string, 8), make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		kind := ""
+		for _, want := range []string{"tools/call", "notifications/cancelled", http.MethodDelete} {
+			if r.Method == want || strings.Contains(string(body), want) {
+				kind = want
+			}
+		}
+		if kind == "" {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			handler.ServeHTTP(w, r)
+			return
+		}
+		arrived <- kind
+		<-r.Context().Done()
+		left <- kind
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(srv.CloseClientConnections)
+	c := NewClient()
+	if err := c.ConnectFromConfig(t.Context(), &MCPConfig{McpServers: map[string]MCPServer{"ok": {URL: srv.URL, TransportType: "streamable-http"}}}); err != nil {
+		t.Fatal(err)
+	}
+	next := func(ch chan string, want string) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("request %q, want %q", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%q: still waiting", want)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { _, _ = c.GetTools()[0].Execute(ctx, []byte(`{}`)) }()
+	next(arrived, "tools/call")
+	select {
+	case <-left:
+		t.Fatal("a running call was cut off")
+	case <-time.After(3 * remoteCloseTimeout):
+	}
+	cancel()
+	next(left, "tools/call")
+	next(arrived, "notifications/cancelled")
+	next(left, "notifications/cancelled")
+	go func() { _ = c.Close() }()
+	next(arrived, http.MethodDelete)
+	next(left, http.MethodDelete)
+}
+
+func TestTransportForServer(t *testing.T) {
+	const url = "http://example.invalid"
+	for _, tc := range []struct {
+		server  MCPServer
+		want    string
+		wantErr string
+	}{
+		{MCPServer{TransportType: "sse", URL: url}, "*mcp.SSEClientTransport", ""},
+		{MCPServer{URL: url}, "*mcp.SSEClientTransport", ""},
+		{MCPServer{URL: url, Command: "x"}, "*mcp.SSEClientTransport", ""},
+		{MCPServer{TransportType: "streamable-http", URL: url}, "*mcp.StreamableClientTransport", ""},
+		{MCPServer{Command: "x"}, "*mcp.CommandTransport", ""},
+		{MCPServer{TransportType: "stdio", Command: "x", URL: url}, "*mcp.CommandTransport", ""},
+		{MCPServer{TransportType: "sse"}, "", "sse transport requires 'url'"},
+		{MCPServer{TransportType: "streamable-http"}, "", "streamable-http transport requires 'url'"},
+		{MCPServer{}, "", "must specify 'command'"},
+		{MCPServer{TransportType: "carrier-pigeon", URL: url}, "", "unknown transport type"},
+		{MCPServer{URL: "http://[bad", Headers: map[string]string{"A": "b"}}, "", "invalid endpoint URL"},
+	} {
+		got, err := TransportForServer(t.Context(), &tc.server)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%+v: err = %v", tc.server, err)
+			}
+			continue
+		}
+		if err != nil || fmt.Sprintf("%T", got) != tc.want {
+			t.Errorf("%+v: %T, %v", tc.server, got, err)
+		}
 	}
 }

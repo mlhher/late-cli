@@ -25,7 +25,7 @@ import (
 // Client manages MCP connections and tools.
 type Client struct {
 	mu        sync.RWMutex
-	sessions  map[string]*mcp.ClientSession
+	sessions  map[string]session
 	tools     map[string]*ToolAdapter
 	sdkClient *mcp.Client // single SDK client instance managing all sessions
 
@@ -50,7 +50,7 @@ type Client struct {
 // re-discover tools when a server's tool list changes dynamically.
 func NewClient() *Client {
 	c := &Client{
-		sessions:      make(map[string]*mcp.ClientSession),
+		sessions:      make(map[string]session),
 		tools:         make(map[string]*ToolAdapter),
 		serverConfigs: make(map[string]MCPServer),
 	}
@@ -102,6 +102,11 @@ func (t *ToolAdapter) BareName() string {
 	return t.mcpTool.Name
 }
 
+// ServerName returns the configured MCP server name that owns this tool.
+func (t *ToolAdapter) ServerName() string {
+	return t.serverName
+}
+
 // Description returns the tool description.
 func (t *ToolAdapter) Description() string {
 	return t.mcpTool.Description
@@ -118,6 +123,60 @@ func (t *ToolAdapter) Parameters() json.RawMessage {
 	return json.RawMessage(paramsJSON)
 }
 
+// await returns when ctx ends, even if f does not. After a cancelled call the
+// SDK first tells the server, so a server that hangs would otherwise block the
+// caller until cleanupTransport gives up.
+func await[T any](ctx context.Context, f func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		value, err := f()
+		done <- result{value, err}
+	}()
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
+}
+
+// remoteCloseTimeout limits how long a remote server may take to answer when its
+// session closes or a call is cancelled.
+var remoteCloseTimeout = 2 * time.Second
+
+// session is a connected server. The SDK closes a remote one only after its
+// running calls end, which a hung server never does. A stdio session has no
+// limit here because the SDK already stops the subprocess in bounded steps.
+type session struct {
+	*mcp.ClientSession
+	remote bool
+}
+
+func (s session) Close() error {
+	if !s.remote {
+		return s.ClientSession.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteCloseTimeout)
+	defer cancel()
+	_, err := await(ctx, func() (struct{}, error) { return struct{}{}, s.ClientSession.Close() })
+	return err
+}
+
+// closeSessions closes all sessions at once, so a slow one does not delay the rest.
+func closeSessions(sessions []session) {
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		// TODO: log session close error when global logger exists
+		wg.Go(func() { _ = s.Close() })
+	}
+	wg.Wait()
+}
+
 // Execute executes the MCP tool.
 func (t *ToolAdapter) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var params map[string]any
@@ -125,15 +184,20 @@ func (t *ToolAdapter) Execute(ctx context.Context, args json.RawMessage) (string
 		return "", err
 	}
 
-	result, err := t.session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      t.mcpTool.Name,
-		Arguments: params,
+	result, err := await(ctx, func() (*mcp.CallToolResult, error) {
+		return t.session.CallTool(withCaller(ctx), &mcp.CallToolParams{
+			Name:      t.mcpTool.Name,
+			Arguments: params,
+		})
 	})
 	if err != nil {
 		return "", err
 	}
 
 	// Convert result to string
+	if result.IsError {
+		tool.MarkFailed(ctx)
+	}
 	var sb strings.Builder
 	for _, content := range result.Content {
 		switch c := content.(type) {
@@ -196,8 +260,8 @@ func (c *Client) connect(ctx context.Context, transport mcp.Transport, serverNam
 	// Close any previous session for the same server name before opening a
 	// new one so reconnects never leak the old subprocess.
 	c.mu.Lock()
-	old := c.sessions[serverName]
-	if old != nil {
+	old, reconnect := c.sessions[serverName]
+	if reconnect {
 		delete(c.sessions, serverName)
 		for n, t := range c.tools {
 			if t.serverName == serverName {
@@ -206,28 +270,41 @@ func (c *Client) connect(ctx context.Context, transport mcp.Transport, serverNam
 		}
 	}
 	c.mu.Unlock()
-	if old != nil {
+	if reconnect {
 		_ = old.Close()
 	}
 
-	session, err := c.sdkClient.Connect(ctx, transport, nil)
+	// The SDK ties an SSE stream to the context it connects with. ctx may
+	// interrupt the connect, but it must not end the session afterwards.
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	connCtx = withCaller(connCtx)
+	disarm := context.AfterFunc(ctx, cancel)
+
+	clientSession, err := c.sdkClient.Connect(connCtx, transport, nil)
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("failed to connect to MCP server: %w", err)
 	}
+	_, stdio := transport.(*mcp.CommandTransport)
+	sess := session{ClientSession: clientSession, remote: !stdio}
 
 	var adapters []*ToolAdapter
-	for tool, err := range session.Tools(ctx, &mcp.ListToolsParams{}) {
+	for tool, err := range sess.Tools(withCaller(ctx), &mcp.ListToolsParams{}) {
 		if err != nil {
-			_ = session.Close()
+			_ = sess.Close()
 			return nil, fmt.Errorf("failed to list MCP tools: %w", err)
 		}
 		if tool != nil {
 			adapters = append(adapters, &ToolAdapter{
 				mcpTool:    tool,
-				session:    session,
+				session:    clientSession,
 				serverName: serverName,
 			})
 		}
+	}
+	if !disarm() {
+		_ = sess.Close()
+		return nil, fmt.Errorf("failed to connect to MCP server: %w", ctx.Err())
 	}
 
 	// Assign collision-free names (avoiding names taken by other servers)
@@ -235,7 +312,7 @@ func (c *Client) connect(ctx context.Context, transport mcp.Transport, serverNam
 	// every subprocess, not just the last one connected.
 	c.assignToolNames(serverName, adapters)
 	c.mu.Lock()
-	c.sessions[serverName] = session
+	c.sessions[serverName] = sess
 	for _, adapter := range adapters {
 		c.tools[adapter.Name()] = adapter
 	}
@@ -286,7 +363,7 @@ func (c *Client) handleToolListChanged(ctx context.Context, req *mcp.ToolListCha
 	c.mu.RLock()
 	var serverName string
 	for name, s := range c.sessions {
-		if s == sess {
+		if s.ClientSession == sess {
 			serverName = name
 			break
 		}
@@ -365,17 +442,10 @@ func (c *Client) GetTool(name string) tool.Tool {
 // Close closes all MCP connections.
 func (c *Client) Close() error {
 	c.mu.RLock()
-	sessions := make([]*mcp.ClientSession, 0, len(c.sessions))
-	for _, session := range c.sessions {
-		sessions = append(sessions, session)
-	}
+	sessions := slices.Collect(maps.Values(c.sessions))
 	c.mu.RUnlock()
 
-	for _, session := range sessions {
-		if err := session.Close(); err != nil {
-			// TODO: log session close error when global logger exists
-		}
-	}
+	closeSessions(sessions)
 	return nil
 }
 
@@ -470,22 +540,58 @@ func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	return base.RoundTrip(cloned)
 }
 
-func httpClientWithHeaders(endpoint string, headers map[string]string) (*http.Client, error) {
-	if len(headers) == 0 {
-		return nil, nil
+// callerKey holds the context of the caller that a request belongs to.
+type callerKey struct{}
+
+func withCaller(ctx context.Context) context.Context {
+	return context.WithValue(ctx, callerKey{}, ctx)
+}
+
+// cleanupTransport ends requests that nobody waits for. The SDK sends two kinds
+// without a deadline: the notice that a call was cancelled, which keeps only the
+// values of the caller's context, and the DELETE that closes a session.
+type cleanupTransport struct{ base http.RoundTripper }
+
+func (t cleanupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	caller, _ := req.Context().Value(callerKey{}).(context.Context)
+	if req.Method != http.MethodDelete && (caller == nil || caller.Err() == nil) {
+		return t.base.RoundTrip(req)
 	}
-	parsed, err := url.Parse(endpoint)
+	ctx, cancel := context.WithTimeout(req.Context(), remoteCloseTimeout)
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("invalid endpoint URL %q: %w", endpoint, err)
+		cancel()
+		return nil, err
 	}
-	return &http.Client{
-		Transport: &headerRoundTripper{
+	resp.Body = cancelOnClose{resp.Body, cancel}
+	return resp, nil
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnClose) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func remoteHTTPClient(endpoint string, headers map[string]string) (*http.Client, error) {
+	base := http.DefaultTransport
+	if len(headers) > 0 {
+		parsed, err := url.Parse(endpoint)
+		if err != nil {
+			return nil, fmt.Errorf("invalid endpoint URL %q: %w", endpoint, err)
+		}
+		base = &headerRoundTripper{
 			base:    http.DefaultTransport,
 			scheme:  parsed.Scheme,
 			host:    parsed.Host,
 			headers: maps.Clone(headers),
-		},
-	}, nil
+		}
+	}
+	return &http.Client{Transport: cleanupTransport{base}}, nil
 }
 
 // TransportForServer creates the appropriate mcp.Transport for a server config.
@@ -496,47 +602,27 @@ func httpClientWithHeaders(endpoint string, headers map[string]string) (*http.Cl
 //
 // The server config should have already had environment variables expanded.
 func TransportForServer(ctx context.Context, server *MCPServer) (mcp.Transport, error) {
-	switch server.TransportType {
-	case "sse":
+	kind := server.TransportType
+	if kind == "" && server.URL != "" {
+		kind = "sse"
+	}
+	switch kind {
+	case "sse", "streamable-http":
 		if server.URL == "" {
-			return nil, fmt.Errorf("sse transport requires 'url'")
+			return nil, fmt.Errorf("%s transport requires 'url'", kind)
 		}
-		httpClient, err := httpClientWithHeaders(server.URL, server.Headers)
+		httpClient, err := remoteHTTPClient(server.URL, server.Headers)
 		if err != nil {
 			return nil, err
 		}
-		return &mcp.SSEClientTransport{
-			Endpoint:   server.URL,
-			HTTPClient: httpClient,
-		}, nil
-	case "streamable-http":
-		if server.URL == "" {
-			return nil, fmt.Errorf("streamable-http transport requires 'url'")
+		if kind == "sse" {
+			return &mcp.SSEClientTransport{Endpoint: server.URL, HTTPClient: httpClient}, nil
 		}
-		httpClient, err := httpClientWithHeaders(server.URL, server.Headers)
-		if err != nil {
-			return nil, err
-		}
-		return &mcp.StreamableClientTransport{
-			Endpoint:   server.URL,
-			HTTPClient: httpClient,
-		}, nil
-	case "stdio":
+		return &mcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: httpClient}, nil
+	case "", "stdio":
 		// handled below
-	case "":
-		// Infer from available fields: URL → remote, Command → stdio
-		if server.URL != "" {
-			httpClient, err := httpClientWithHeaders(server.URL, server.Headers)
-			if err != nil {
-				return nil, err
-			}
-			return &mcp.SSEClientTransport{
-				Endpoint:   server.URL,
-				HTTPClient: httpClient,
-			}, nil
-		}
 	default:
-		return nil, fmt.Errorf("unknown transport type: %q", server.TransportType)
+		return nil, fmt.Errorf("unknown transport type: %q", kind)
 	}
 
 	// Stdio subprocess transport (explicit or default)
@@ -592,12 +678,14 @@ func (c *Client) connectServer(ctx context.Context, name string, server MCPServe
 		return existing, nil
 	}
 
-	// Clone slice/map fields before expanding so desiredConfig and caller
-	// maps are never mutated in place.
-	server.Args = slices.Clone(server.Args)
-	server.Env = maps.Clone(server.Env)
-	server.Headers = maps.Clone(server.Headers)
-	ExpandServerEnvVars(&server)
+	// Expand server variables in server configuration unless caller supplied
+	// already-resolved literal values (e.g. ACP session/new).
+	if !server.SkipEnvExpand {
+		server.Args = slices.Clone(server.Args)
+		server.Env = maps.Clone(server.Env)
+		server.Headers = maps.Clone(server.Headers)
+		ExpandServerEnvVars(&server)
+	}
 
 	var (
 		adapters []*ToolAdapter
@@ -631,7 +719,9 @@ func (c *Client) connectServer(ctx context.Context, name string, server MCPServe
 		var transport mcp.Transport
 		transport, err = TransportForServer(ctx, &server)
 		if err == nil {
-			adapters, err = c.connect(ctx, transport, name)
+			adapters, err = await(ctx, func() ([]*ToolAdapter, error) {
+				return c.connect(ctx, transport, name)
+			})
 		}
 		if err != nil {
 			err = fmt.Errorf("failed to connect to server %s: %w", name, err)
@@ -720,7 +810,7 @@ func (c *Client) ConnectFromConfigConcurrent(ctx context.Context, config *MCPCon
 // Disabled is deliberately excluded — callers handle enable/disable via
 // the desired-set membership check, not this comparison.
 func mcpServerEqual(a, b MCPServer) bool {
-	if a.Command != b.Command || a.URL != b.URL || a.TransportType != b.TransportType || a.Dir != b.Dir {
+	if a.Command != b.Command || a.URL != b.URL || a.TransportType != b.TransportType || a.Dir != b.Dir || a.SkipEnvExpand != b.SkipEnvExpand {
 		return false
 	}
 	if len(a.Args) != len(b.Args) {
@@ -752,7 +842,7 @@ func (c *Client) Reconcile(ctx context.Context, config *MCPConfig) error {
 	}
 
 	c.mu.Lock()
-	var toClose []*mcp.ClientSession
+	var toClose []session
 	for name, s := range c.sessions {
 		server, stillDesired := config.McpServers[name]
 		changed := stillDesired && !server.Disabled && !mcpServerEqual(c.serverConfigs[name], server)
@@ -769,9 +859,7 @@ func (c *Client) Reconcile(ctx context.Context, config *MCPConfig) error {
 	}
 	c.mu.Unlock()
 
-	for _, s := range toClose {
-		_ = s.Close()
-	}
+	closeSessions(toClose)
 
 	return c.ConnectFromConfig(ctx, config)
 }
