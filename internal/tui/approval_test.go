@@ -12,6 +12,7 @@ import (
 	"late/internal/common"
 	"late/internal/tool"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -340,5 +341,111 @@ func TestStatusBarHintsAtTypedReply(t *testing.T) {
 	m.SetSize(160, 40)
 	if bar := ansi.Strip(m.statusBarView()); !strings.Contains(bar, "authorize execution (y/s/p/g/n)") || !strings.Contains(bar, "type a reply") {
 		t.Fatalf("status bar = %q", bar)
+	}
+}
+
+type stubDeferredMCP struct{ name string }
+
+func (s stubDeferredMCP) Name() string                         { return s.name }
+func (s stubDeferredMCP) Description() string                  { return "" }
+func (s stubDeferredMCP) Parameters() json.RawMessage          { return json.RawMessage(`{}`) }
+func (s stubDeferredMCP) RequiresConfirmation(json.RawMessage) bool { return true }
+func (s stubDeferredMCP) CallString(json.RawMessage) string    { return s.name }
+func (s stubDeferredMCP) Execute(context.Context, json.RawMessage) (string, error) {
+	return "ok", nil
+}
+
+func TestConfirmMiddlewareMCPCallKeysApprovalPerTargetTool(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	callTool := tool.NewMCPCallTool([]common.Tool{
+		stubDeferredMCP{name: "test_grafana__query_prometheus"},
+		stubDeferredMCP{name: "test_apple_notes__delete_note"},
+	})
+	reg := common.NewToolRegistry()
+	reg.Register(callTool)
+
+	// Session-allow test_grafana__query_prometheus via "s"
+	answer := "s"
+	messenger := &mockMessenger{autoConfirm: &answer}
+	runner := TUIConfirmMiddleware(messenger, reg)(func(context.Context, client.ToolCall) (string, error) {
+		return "ran", nil
+	})
+	if _, err := runner(context.Background(), toolCall("mcp_call", map[string]any{"name": "test_grafana__query_prometheus"})); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Same deferred target is now whitelisted
+	if ToolRequiresConfirmation(context.Background(), reg, toolCall("mcp_call", map[string]any{"name": "test_grafana__query_prometheus"})) {
+		t.Fatal("expected test_grafana__query_prometheus to be session-allowed")
+	}
+	// A different deferred target MUST still require confirmation
+	if !ToolRequiresConfirmation(context.Background(), reg, toolCall("mcp_call", map[string]any{"name": "test_apple_notes__delete_note"})) {
+		t.Fatal("approving one deferred MCP tool must not allow other deferred MCP tools")
+	}
+}
+
+type captureConfirmMessenger struct {
+	sent   []ConfirmRequestMsg
+	answer string
+}
+
+func (m *captureConfirmMessenger) Send(msg tea.Msg) {
+	if req, ok := msg.(ConfirmRequestMsg); ok {
+		m.sent = append(m.sent, req)
+		req.ResultCh <- m.answer
+	}
+}
+
+func TestConfirmMiddlewareUnwrapsMCPCallForApprovalDisplay(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	callTool := tool.NewMCPCallTool([]common.Tool{
+		stubDeferredMCP{name: "github__delete_repo"},
+	})
+	reg := common.NewToolRegistry()
+	reg.Register(callTool)
+
+	messenger := &captureConfirmMessenger{answer: "y"}
+	var executed client.ToolCall
+	runner := TUIConfirmMiddleware(messenger, reg)(func(_ context.Context, tc client.ToolCall) (string, error) {
+		executed = tc
+		return "ran", nil
+	})
+
+	orig := toolCall("mcp_call", map[string]any{
+		"name":      "delete_repo",
+		"arguments": map[string]any{"owner": "acme", "repo": "demo"},
+	})
+	if _, err := runner(context.Background(), orig); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(messenger.sent) != 1 {
+		t.Fatalf("sent %d confirm requests, want 1", len(messenger.sent))
+	}
+	gotReq := messenger.sent[0].ToolCall
+	if gotReq.Function.Name != "github__delete_repo" {
+		t.Fatalf("confirm request ToolCall.Name = %q, want github__delete_repo", gotReq.Function.Name)
+	}
+	if strings.Contains(gotReq.Function.Arguments, "mcp_call") || !strings.Contains(gotReq.Function.Arguments, `"repo":"demo"`) {
+		t.Fatalf("confirm request ToolCall.Arguments = %s, want inner args only", gotReq.Function.Arguments)
+	}
+	// Execution still receives the original mcp_call envelope
+	if executed.Function.Name != "mcp_call" {
+		t.Fatalf("executed tool = %q, want mcp_call", executed.Function.Name)
+	}
+
+	// Rendered approval preview must show the real tool and inner args, never mcp_call
+	p := buildApprovalPreview(orig)
+	if strings.Contains(p.heading, "mcp_call") || strings.Contains(p.remember, "mcp_call") {
+		t.Fatalf("preview leaked mcp_call:\nheading=%s\nremember=%s", p.heading, p.remember)
+	}
+	if !strings.Contains(p.heading, "delete_repo") || !strings.Contains(p.heading, `"repo": "demo"`) {
+		t.Fatalf("preview heading missing unwrapped details:\n%s", p.heading)
+	}
+	if !strings.Contains(p.remember, "delete_repo") {
+		t.Fatalf("preview remember missing unwrapped tool name: %s", p.remember)
 	}
 }

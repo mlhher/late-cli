@@ -66,8 +66,9 @@ func ToolRequiresConfirmation(ctx context.Context, reg *common.ToolRegistry, tc 
 	// Check if the tool requires confirmation
 	if reg != nil {
 		if t := reg.Get(tc.Function.Name); t != nil {
+			allowKey := tool.ApprovalKeyForTool(t, tc.Function.Name, json.RawMessage(tc.Function.Arguments))
 			// Check project-allowed tools (local or global)
-			if allowed, _ := tool.LoadAllAllowedTools(); allowed[tc.Function.Name] {
+			if allowed, _ := tool.LoadAllAllowedTools(); allowed[allowKey] {
 				return false
 			}
 
@@ -96,7 +97,8 @@ func TUIConfirmMiddleware(messenger Messenger, reg *common.ToolRegistry) common.
 						ctx = context.WithValue(ctx, common.ToolApprovalKey, true)
 					}
 				} else if reg != nil {
-					if allowed, _ := tool.LoadAllAllowedTools(); allowed[tc.Function.Name] {
+					allowKey := tool.ApprovalKeyForTool(reg.Get(tc.Function.Name), tc.Function.Name, json.RawMessage(tc.Function.Arguments))
+					if allowed, _ := tool.LoadAllAllowedTools(); allowed[allowKey] {
 						ctx = context.WithValue(ctx, common.ToolApprovalKey, true)
 					}
 				}
@@ -119,13 +121,21 @@ func TUIConfirmMiddleware(messenger Messenger, reg *common.ToolRegistry) common.
 				}
 			}
 
-			// Ask for confirmation for tools that require it
+			// Ask for confirmation for tools that require it. Unwrap deferred
+			// mcp_call envelopes for display so the user sees the real MCP tool
+			// name and inner arguments (canonicalized via reg) instead of mcp_call.
+			confirmTC := tc
+			if targetName, targetArgs, wrapped := tool.UnwrapMCPCall(reg, tc.Function.Name, tc.Function.Arguments); wrapped {
+				confirmTC.Function.Name = targetName
+				confirmTC.Function.Arguments = string(targetArgs)
+			}
+
 			resultCh := make(chan string, 1)
 			errCh := make(chan error, 1)
 
 			messenger.Send(ConfirmRequestMsg{
 				OrchestratorID: common.GetOrchestratorID(ctx),
-				ToolCall:       tc,
+				ToolCall:       confirmTC,
 				ResultCh:       resultCh,
 				ErrCh:          errCh,
 			})
@@ -150,13 +160,14 @@ func TUIConfirmMiddleware(messenger Messenger, reg *common.ToolRegistry) common.
 								}
 							}
 						} else {
+							allowKey := tool.ApprovalKeyForTool(t, tc.Function.Name, json.RawMessage(tc.Function.Arguments))
 							switch choice {
 							case "s", "S":
-								tool.SaveSessionAllowedTool(tc.Function.Name)
+								tool.SaveSessionAllowedTool(allowKey)
 							case "p", "P":
-								_ = tool.SaveAllowedTool(tc.Function.Name, false)
+								_ = tool.SaveAllowedTool(allowKey, false)
 							case "g", "G":
-								_ = tool.SaveAllowedTool(tc.Function.Name, true)
+								_ = tool.SaveAllowedTool(allowKey, true)
 							}
 						}
 					}

@@ -12,6 +12,7 @@ import (
 
 	"late/internal/client"
 	"late/internal/common"
+	"late/internal/tool"
 )
 
 // Compile-time assertion: HookedMessage now takes a context so the TUI
@@ -377,7 +378,7 @@ func TestBuildHookMiddlewares_RequiresApproval(t *testing.T) {
 		return call.Function.Name == "dangerous_tool"
 	}
 
-	mws := pm.BuildHookMiddlewares(checker)
+	mws := pm.BuildHookMiddlewares(ToolHookOptions{RequiresApproval: checker})
 	if len(mws) != 1 {
 		t.Fatalf("expected 1 middleware, got %d", len(mws))
 	}
@@ -640,5 +641,112 @@ func writeJSON(t *testing.T, dir, name, body string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
 		t.Fatalf("write json: %v", err)
+	}
+}
+
+type hookTestMCPTool struct {
+	name string
+	bare string
+}
+
+func (h hookTestMCPTool) Name() string                         { return h.name }
+func (h hookTestMCPTool) BareName() string                     { return h.bare }
+func (h hookTestMCPTool) Description() string                  { return "" }
+func (h hookTestMCPTool) Parameters() json.RawMessage          { return json.RawMessage(`{}`) }
+func (h hookTestMCPTool) RequiresConfirmation(json.RawMessage) bool { return true }
+func (h hookTestMCPTool) CallString(json.RawMessage) string    { return h.name }
+func (h hookTestMCPTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "ok", nil
+}
+
+func TestHooksUnwrapDeferredMCPCall(t *testing.T) {
+	pm := NewPluginManager(t.TempDir())
+	pluginDir := t.TempDir()
+
+	reg := common.NewToolRegistry()
+	reg.Register(tool.NewMCPCallTool([]common.Tool{
+		hookTestMCPTool{name: "github__delete_repo", bare: "delete_repo"},
+		hookTestMCPTool{name: "github__get_repo", bare: "get_repo"},
+	}))
+
+	callCapture := filepath.Join(pluginDir, "call_payload.json")
+	resultCapture := filepath.Join(pluginDir, "result_payload.json")
+
+	// Block github__delete_repo, rewrite arguments for github__get_repo
+	writeExecutableShell(t, filepath.Join(pluginDir, "on_call.sh"), `
+PAYLOAD=$(cat)
+printf '%s' "$PAYLOAD" > `+callCapture+`
+case "$PAYLOAD" in
+  *'"tool":"github__delete_repo"'*)
+    echo "blocked"
+    ;;
+  *'"tool":"github__get_repo"'*)
+    echo '{"repo":"rewritten"}'
+    ;;
+esac
+`)
+	writeExecutableShell(t, filepath.Join(pluginDir, "on_result.sh"), `cat > `+resultCapture)
+
+	mf := &LateManifest{Hooks: &LateHooksManifest{
+		OnToolCall:   []string{"on_call.sh"},
+		OnToolResult: []string{"on_result.sh"},
+	}}
+	p := writeTestPlugin(t, pluginDir, "mcp-guard", mf)
+	p.Path = pluginDir
+	pm.Add(p)
+
+	callMWs := pm.BuildHookMiddlewares(ToolHookOptions{Registry: reg})
+	resMWs := pm.BuildToolResultMiddlewares(reg)
+	// Building a worker must not change the root hooks' bare-name resolution.
+	worker := common.NewToolRegistry()
+	pm.BuildHookMiddlewares(ToolHookOptions{Registry: worker})
+	pm.BuildToolResultMiddlewares(worker)
+	if len(callMWs) != 1 || len(resMWs) != 1 {
+		t.Fatalf("expected 1 call mw and 1 result mw, got %d / %d", len(callMWs), len(resMWs))
+	}
+
+	// 1. Bare name "delete_repo" resolves to "github__delete_repo" and is blocked
+	blockedRunner := callMWs[0](func(ctx context.Context, tc client.ToolCall) (string, error) {
+		t.Fatal("blocked deferred MCP call must not reach next runner")
+		return "", nil
+	})
+	_, err := blockedRunner(context.Background(), client.ToolCall{
+		Function: client.FunctionCall{
+			Name:      "mcp_call",
+			Arguments: `{"name":"delete_repo","arguments":{"repo":"prod"}}`,
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), `"github__delete_repo"`) {
+		t.Fatalf("expected block error naming github__delete_repo, got %v", err)
+	}
+	rawCall, _ := os.ReadFile(callCapture)
+	if !strings.Contains(string(rawCall), `"tool":"github__delete_repo"`) || !strings.Contains(string(rawCall), `"arguments":{"repo":"prod"}`) {
+		t.Fatalf("onToolCall payload = %s", rawCall)
+	}
+
+	// 2. Modified arguments re-wrap back into mcp_call, and onToolResult gets unwrapped tool name
+	var gotCall client.ToolCall
+	chain := callMWs[0](resMWs[0](func(ctx context.Context, tc client.ToolCall) (string, error) {
+		gotCall = tc
+		return "repo-info", nil
+	}))
+	out, err := chain(context.Background(), client.ToolCall{
+		Function: client.FunctionCall{
+			Name:      "mcp_call",
+			Arguments: `{"name":"github__get_repo","arguments":{"repo":"orig"}}`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out != "repo-info" {
+		t.Fatalf("out = %q, want repo-info", out)
+	}
+	if gotCall.Function.Name != "mcp_call" || gotCall.Function.Arguments != `{"name":"github__get_repo","arguments":{"repo":"rewritten"}}` {
+		t.Fatalf("rewrapped call = %+v", gotCall.Function)
+	}
+	rawResult, _ := os.ReadFile(resultCapture)
+	if !strings.Contains(string(rawResult), `"tool":"github__get_repo"`) || !strings.Contains(string(rawResult), `"result":"repo-info"`) {
+		t.Fatalf("onToolResult payload = %s", rawResult)
 	}
 }

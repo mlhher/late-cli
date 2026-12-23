@@ -116,6 +116,12 @@ type Config struct {
 	// of the same names override it.
 	PermissionMode string `json:"permission-mode,omitempty"`
 
+	// DeferMCPTools controls lazy MCP schema loading ("auto", "always", or
+	// "off"). Empty defaults to "auto", which defers large MCP servers behind
+	// mcp_search + mcp_call while keeping small servers directly callable.
+	// Overridden by LATE_DEFER_MCP_TOOLS and --defer-mcp-tools.
+	DeferMCPTools string `json:"defer_mcp_tools,omitempty"`
+
 	// Legacy subagent fields for backward compatibility
 	SubagentBaseURL string `json:"subagent_base_url,omitempty"`
 	SubagentAPIKey  string `json:"subagent_api_key,omitempty"`

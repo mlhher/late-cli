@@ -125,6 +125,7 @@ func main() {
 	loopThreshold := flag.Int("loop-threshold", loopThresholdDefault, "Identical tool-call turns before warning. Set 0 to disable both tool-call and streaming loop detection. Env: LATE_LOOP_THRESHOLD")
 	saveSubagentHistoriesReq := flag.Bool("save-subagent-histories", false, "Persist subagent histories to disk (overrides session and config).")
 	enableSqzReq := flag.Bool("enable-sqz", false, "Compress bash tool output with the external 'sqz' binary if available.")
+	deferMCPToolsReq := flag.String("defer-mcp-tools", "", "Defer large MCP tool schemas behind mcp_search and mcp_call: auto (default), always, or off. Env: LATE_DEFER_MCP_TOOLS")
 	appendSystemPromptReq := flag.String("append-system-prompt", "", "Append this text to the final system prompt.")
 	versionReq := flag.Bool("version", false, "Print the version and exit.")
 	unsupervisedReq := flag.Bool("i-promise-i-have-backups-and-will-not-file-issues", false, "UNSUPPORTED: run every tool without user confirmation.")
@@ -248,6 +249,14 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to load app config: %v\n", err)
 	}
+	deferMCPMode := *deferMCPToolsReq
+	if deferMCPMode == "" {
+		deferMCPMode = os.Getenv("LATE_DEFER_MCP_TOOLS")
+	}
+	if deferMCPMode == "" && appConfig != nil {
+		deferMCPMode = appConfig.DeferMCPTools
+	}
+	tool.SetDefaultDeferMCPMode(deferMCPMode)
 	// Resolved before the project-trust gate so its screen gets the same VTE
 	// workaround as the main TUI.
 	vteCompat, vteErr := appconfig.ResolveVTECompat(appConfig, *vteCompatReq, os.LookupEnv)
@@ -763,7 +772,8 @@ func main() {
 	model.SafeMode = safeModeActive
 	model.PluginToolRegistries = []*common.ToolRegistry{subagentTools}
 	if !*limitPlannerReq {
-		model.PluginToolRegistries = append(model.PluginToolRegistries, sess.Registry)
+		model.RootPluginToolRegistry = sess.Registry
+		model.OnDeferredMCPPrompt = sess.SetDeferredMCPPrompt
 	}
 	model.SetActiveThemeStyles(themeBytes)
 	if themeID != "" {
@@ -924,7 +934,23 @@ func main() {
 	// MCP servers' own tools/list_changed notifications (wired via
 	// mcpClient.OnToolsChanged below). It recomputes the full current tool/
 	// command/theme set and diffs it against the last set sent to the TUI.
-	toolSync := &pluginToolSync{prev: append([]string(nil), pluginToolNames...)}
+	var initialRootToolNames []string
+	if !*limitPlannerReq {
+		directInit, deferredInit, _ := tool.PartitionMCPTools(mcpTools)
+		for _, t := range directInit {
+			initialRootToolNames = append(initialRootToolNames, t.Name())
+		}
+		if len(deferredInit) > 0 {
+			initialRootToolNames = append(initialRootToolNames, "mcp_search", "mcp_call")
+		}
+		for _, t := range inlineTools {
+			initialRootToolNames = append(initialRootToolNames, t.name)
+		}
+	}
+	toolSync := &pluginToolSync{
+		prev:     append([]string(nil), pluginToolNames...),
+		prevRoot: initialRootToolNames,
+	}
 	mcpClient.OnToolsChanged = func() {
 		toolSync.refresh(p, mcpClient, pluginManager, enabledTools)
 	}
@@ -1227,13 +1253,16 @@ func routedSubagentGetsSubagentBias(routedModel, defaultSubagentModel, orchestra
 func buildMiddlewares(pluginManager *plugin.PluginManager, p tui.Messenger, registry *common.ToolRegistry) []common.ToolMiddleware {
 	mws := []common.ToolMiddleware{}
 	if pluginManager != nil {
-		mws = append(mws, pluginManager.BuildHookMiddlewares(func(ctx context.Context, tc client.ToolCall) bool {
-			return tui.ToolRequiresConfirmation(ctx, registry, tc)
+		mws = append(mws, pluginManager.BuildHookMiddlewares(plugin.ToolHookOptions{
+			Registry: registry,
+			RequiresApproval: func(ctx context.Context, tc client.ToolCall) bool {
+				return tui.ToolRequiresConfirmation(ctx, registry, tc)
+			},
 		})...)
 	}
 	mws = append(mws, tui.TUIConfirmMiddleware(p, registry))
 	if pluginManager != nil {
-		mws = append(mws, pluginManager.BuildToolResultMiddlewares()...)
+		mws = append(mws, pluginManager.BuildToolResultMiddlewares(registry)...)
 	}
 	return mws
 }
@@ -1244,8 +1273,9 @@ func buildMiddlewares(pluginManager *plugin.PluginManager, p tui.Messenger, regi
 // Without the mutex, concurrent refreshes could interleave and send a
 // diff computed against a stale `prev`.
 type pluginToolSync struct {
-	mu   sync.Mutex
-	prev []string
+	mu       sync.Mutex
+	prev     []string
+	prevRoot []string
 }
 
 // refresh recomputes the full current tool set (MCP + inline, with
@@ -1260,15 +1290,18 @@ func (s *pluginToolSync) refresh(p *tea.Program, mcpClient *mcp.Client, pluginMa
 	defer s.mu.Unlock()
 
 	used := make(map[string]bool)
+	var mcpAdded []common.Tool
 	var added []common.Tool
 	for _, t := range mcpClient.GetTools() {
 		if !mcpToolEnabled(t, enabledTools) {
 			continue
 		}
+		mcpAdded = append(mcpAdded, t)
 		added = append(added, t)
 		used[t.Name()] = true
 	}
 
+	var inlineAdded []common.Tool
 	var cmds []string
 	var entries []tui.ThemeEntry
 	if pluginManager != nil {
@@ -1276,12 +1309,14 @@ func (s *pluginToolSync) refresh(p *tea.Program, mcpClient *mcp.Client, pluginMa
 			if !toolEnabled(enabledTools, t.Name) {
 				continue
 			}
-			added = append(added, pluginInlineTool{
+			it := pluginInlineTool{
 				name:        t.Name,
 				description: t.Description,
 				parameters:  t.Parameters,
 				runner:      t.Runner,
-			})
+			}
+			inlineAdded = append(inlineAdded, it)
+			added = append(added, it)
 		}
 
 		cmds = pluginManager.PluginCommands()
@@ -1300,16 +1335,64 @@ func (s *pluginToolSync) refresh(p *tea.Program, mcpClient *mcp.Client, pluginMa
 		}
 	}
 
+	directMCP, deferredMCP, deferredPrompt := tool.PartitionMCPTools(mcpAdded)
+	var rootAdded []common.Tool
+	rootAdded = append(rootAdded, directMCP...)
+	if len(deferredMCP) > 0 {
+		rootAdded = append(rootAdded, tool.NewMCPSearchTool(deferredMCP), tool.NewMCPCallTool(deferredMCP))
+	}
+	rootAdded = append(rootAdded, inlineAdded...)
+
 	p.Send(tui.PluginChangeMsg{
-		Commands:     cmds,
-		Themes:       entries,
-		RemovedTools: s.prev,
-		AddedTools:   added,
+		Commands:          cmds,
+		Themes:            entries,
+		RemovedTools:      append([]string(nil), s.prev...),
+		AddedTools:        added,
+		HasRootToolDiff:   true,
+		RootRemovedTools:  append([]string(nil), s.prevRoot...),
+		RootAddedTools:    rootAdded,
+		DeferredMCPPrompt: deferredPrompt,
 	})
 	s.prev = s.prev[:0]
 	for _, t := range added {
 		s.prev = append(s.prev, t.Name())
 	}
+	s.prevRoot = s.prevRoot[:0]
+	for _, t := range rootAdded {
+		s.prevRoot = append(s.prevRoot, t.Name())
+	}
+}
+
+// syncSessionMCPTools reconciles the root session's MCP tools and deferred MCP
+// prompt index synchronously as servers connect during bootstrap, ensuring
+// large servers stay deferred before bootstrapReady closes.
+func syncSessionMCPTools(sess *session.Session, mcpClient *mcp.Client, enabledTools map[string]bool, prev *[]string) {
+	if sess == nil || mcpClient == nil || !sess.UseTools() {
+		return
+	}
+	var allMCP []common.Tool
+	for _, t := range mcpClient.GetTools() {
+		if mcpToolEnabled(t, enabledTools) {
+			allMCP = append(allMCP, t)
+		}
+	}
+	for _, name := range *prev {
+		sess.Registry.Unregister(name)
+	}
+	directMCP, deferredMCP, deferredPrompt := tool.PartitionMCPTools(allMCP)
+	sess.SetDeferredMCPPrompt(deferredPrompt)
+
+	next := make([]string, 0, len(directMCP)+2)
+	for _, t := range directMCP {
+		sess.Registry.Register(t)
+		next = append(next, t.Name())
+	}
+	if len(deferredMCP) > 0 {
+		sess.Registry.Register(tool.NewMCPSearchTool(deferredMCP))
+		sess.Registry.Register(tool.NewMCPCallTool(deferredMCP))
+		next = append(next, "mcp_search", "mcp_call")
+	}
+	*prev = next
 }
 
 // mcpToolEnabled preserves raw-name settings even when the exposed MCP
@@ -1728,18 +1811,26 @@ func buildRegistries(c *client.Client, historyPath string, history []client.Chat
 	}
 	linkSkillScriptInheritance(sess.Registry, subagentRegistry)
 
-	// Register MCP tools into the subagent registry and (outside planner mode) the
-	// session registry.
+	// Register MCP tools into the subagent registry (direct, so subagent allowlists
+	// match individual tools) and into the session registry (deferred when large).
 	//
 	// pluginToolNames records every plugin-provided tool registered here so
 	// toolSync tracks the initial tool set.
 	var pluginToolNames []string
 	for _, t := range mcpTools {
 		subagentRegistry.Register(t)
-		if !limitPlanner {
+		pluginToolNames = append(pluginToolNames, t.Name())
+	}
+	if !limitPlanner && useTools {
+		directMCP, deferredMCP, deferredPrompt := tool.PartitionMCPTools(mcpTools)
+		sess.SetDeferredMCPPrompt(deferredPrompt)
+		for _, t := range directMCP {
 			sess.Registry.Register(t)
 		}
-		pluginToolNames = append(pluginToolNames, t.Name())
+		if len(deferredMCP) > 0 {
+			sess.Registry.Register(tool.NewMCPSearchTool(deferredMCP))
+			sess.Registry.Register(tool.NewMCPCallTool(deferredMCP))
+		}
 	}
 
 	// Register inline plugin tools the same way.
@@ -1812,6 +1903,7 @@ func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, 
 
 	// Task 1: MCP Server Connections (concurrent)
 	if hasMCP {
+		var prevSessionMCP []string
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1832,12 +1924,12 @@ func runBootstrap(p *tea.Program, mcpClient *mcp.Client, config *mcp.MCPConfig, 
 						if subagentRegistry != nil {
 							subagentRegistry.Register(a)
 						}
-						if !limitPlanner {
-							sess.Registry.Register(a)
-						}
 					}
 				}
-				if toolSync != nil {
+				if !limitPlanner && sess != nil {
+					syncSessionMCPTools(sess, mcpClient, enabledTools, &prevSessionMCP)
+				}
+				if toolSync != nil && p != nil {
 					toolSync.refresh(p, mcpClient, pluginManager, enabledTools)
 				}
 				connected++

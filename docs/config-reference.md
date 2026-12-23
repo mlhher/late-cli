@@ -140,6 +140,7 @@ Late prefers a located error over silently accepting a typo'd config:
 | --- | --- | --- | --- | --- |
 | `enabled_tools` | object | all built-in tools `true` | — | Per-tool switches (see the nested schema below); missing entries are filled from the defaults. |
 | `enabled_external_tools` | object | `{}` | — | External binaries exposed as tools to the agent. Keys are tool names; values are a path (executable file or PATH-resolved binary) or an object `{"path": "...", "description": "..."}` (see the nested schema below). |
+| `defer_mcp_tools` | string | `"auto"` | `--defer-mcp-tools` | Controls lazy MCP tool schema loading: `"auto"` defers large MCP servers (>8 tools or >8 KB schema) behind `mcp_search` and `mcp_call` while keeping small servers direct, `"always"` defers all MCP tools, `"off"` registers every MCP tool directly. Precedence: `--defer-mcp-tools` > `LATE_DEFER_MCP_TOOLS` env > config > `"auto"`. |
 | `skills_dir` | string | `""` | — | Legacy entry, currently unused: skill discovery reads the platform skills directory (`~/.config/late/skills/` etc.) and project-local `.late/skills/`, not this value. |
 | `theme` | string | `""` | `--theme` | Plugin theme id (`plugin:name` or bare name); precedence `--theme` > `LATE_THEME` env > this entry > bundled base; persisted by `/themes`. |
 | `show-timestamps` | boolean | `false` | — | Show an `HH:MM:SS` timestamp on each transcript message (bottom-right of your prompt card, right-aligned under each reply); toggled and persisted by `/timestamps`. |

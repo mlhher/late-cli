@@ -49,6 +49,10 @@ func approvalDisplayName(toolName string) string {
 }
 
 func buildApprovalPreview(tc client.ToolCall) *approvalPreview {
+	if targetName, targetArgs, wrapped := tool.UnwrapMCPCall(nil, tc.Function.Name, tc.Function.Arguments); wrapped {
+		tc.Function.Name = targetName
+		tc.Function.Arguments = string(targetArgs)
+	}
 	name := approvalDisplayName(tc.Function.Name)
 	args := []byte(tc.Function.Arguments)
 
