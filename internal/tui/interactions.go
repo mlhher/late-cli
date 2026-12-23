@@ -121,13 +121,21 @@ func TUIConfirmMiddleware(messenger Messenger, reg *common.ToolRegistry) common.
 				}
 			}
 
-			// Ask for confirmation for tools that require it
+			// Ask for confirmation for tools that require it. Unwrap deferred
+			// mcp_call envelopes for display so the user sees the real MCP tool
+			// name and inner arguments (canonicalized via reg) instead of mcp_call.
+			confirmTC := tc
+			if targetName, targetArgs, wrapped := tool.UnwrapMCPCall(reg, tc.Function.Name, tc.Function.Arguments); wrapped {
+				confirmTC.Function.Name = targetName
+				confirmTC.Function.Arguments = string(targetArgs)
+			}
+
 			resultCh := make(chan string, 1)
 			errCh := make(chan error, 1)
 
 			messenger.Send(ConfirmRequestMsg{
 				OrchestratorID: common.GetOrchestratorID(ctx),
-				ToolCall:       tc,
+				ToolCall:       confirmTC,
 				ResultCh:       resultCh,
 				ErrCh:          errCh,
 			})

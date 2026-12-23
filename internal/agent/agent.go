@@ -243,6 +243,10 @@ func NewSubagentOrchestratorWithRegistry(
 }
 
 func FormatToolConfirmPrompt(tc client.ToolCall) string {
+	if targetName, targetArgs, wrapped := tool.UnwrapMCPCall(nil, tc.Function.Name, tc.Function.Arguments); wrapped {
+		tc.Function.Name = targetName
+		tc.Function.Arguments = string(targetArgs)
+	}
 	var jsonObj map[string]interface{}
 	args := tc.Function.Arguments
 	if err := json.Unmarshal([]byte(args), &jsonObj); err == nil {
