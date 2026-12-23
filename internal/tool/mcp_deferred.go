@@ -488,7 +488,6 @@ func ApprovalKeyForTool(t common.Tool, fallbackName string, args json.RawMessage
 			if target, err := resolveDeferredTool(targetName, callTool.byName, callTool.byBare); err == nil {
 				return target.Name()
 			}
-			return targetName
 		}
 	}
 	return fallbackName
