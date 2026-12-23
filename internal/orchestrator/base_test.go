@@ -1152,3 +1152,107 @@ func TestToolMiddlewares_QueueGate(t *testing.T) {
 		}
 	})
 }
+
+// newCancelTestOrchestrator answers every request with "hi" and counts them.
+// Its event channel is unbuffered, so the test observes each state change at
+// the moment it is announced.
+func newCancelTestOrchestrator(t *testing.T) (*BaseOrchestrator, *atomic.Int32) {
+	t.Helper()
+	dir := t.TempDir()
+	originalSessionDir := session.SessionDir
+	session.SessionDir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { session.SessionDir = originalSessionDir })
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			requests.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	t.Cleanup(ts.Close)
+	c := client.NewClient(client.Config{BaseURL: ts.URL})
+	o := NewBaseOrchestrator("test", session.New(c, filepath.Join(dir, "s.json"), nil, "", false), nil, 1)
+	o.eventCh = make(chan common.Event)
+	return o, &requests
+}
+
+func TestBaseOrchestrator_ExecuteKeepsEarlierCancellation(t *testing.T) {
+	o, requests := newCancelTestOrchestrator(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	o.SetContext(ctx)
+	done := make(chan error, 1)
+	go func() {
+		_, err := o.Execute("goal")
+		done <- err
+	}()
+	var statuses []string
+	for {
+		select {
+		case ev := <-o.Events():
+			if s, ok := ev.(common.StatusEvent); ok {
+				statuses = append(statuses, s.Status)
+			}
+			continue
+		case err := <-done:
+			if err == nil || requests.Load() != 0 {
+				t.Fatalf("err = %v after %d model requests, want an error and none", err, requests.Load())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Execute did not return")
+		}
+		break
+	}
+	if got := strings.Join(statuses, ","); got != "thinking,closed,idle" {
+		t.Fatalf("statuses = %s", got)
+	}
+}
+
+// A client may submit again as soon as it sees "idle".
+func TestBaseOrchestrator_SubmitRightAfterCancelledRun(t *testing.T) {
+	for _, gated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bootstrap gate %t", gated), func(t *testing.T) {
+			o, _ := newCancelTestOrchestrator(t)
+			if gated {
+				o.SetBootstrapGate(make(chan struct{}))
+			}
+			waitFor := func(status string) {
+				t.Helper()
+				timeout := time.After(5 * time.Second)
+				for {
+					select {
+					case ev := <-o.Events():
+						if s, ok := ev.(common.StatusEvent); ok && s.Status == status {
+							return
+						}
+					case <-timeout:
+						t.Fatalf("no %q event: the prompt was dropped", status)
+					}
+				}
+			}
+			submit := func(text string) {
+				go func() {
+					if err := o.Submit(text, nil); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			submit("one")
+			// Submit is blocked announcing "thinking", so the run has not started.
+			for running := false; !running; time.Sleep(time.Millisecond) {
+				o.mu.RLock()
+				running = o.isRunning
+				o.mu.RUnlock()
+			}
+			o.Cancel()
+			waitFor("idle")
+			submit("two")
+			waitFor("idle")
+			history := o.History()
+			if last := history[len(history)-1]; last.Role != "assistant" {
+				t.Fatalf("second prompt was not answered: %+v", history)
+			}
+		})
+	}
+}

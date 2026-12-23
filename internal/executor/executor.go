@@ -210,33 +210,39 @@ func RegisterBuiltinTools(reg *tool.Registry, enabledTools map[string]bool, role
 
 // RegisterSkillTools discovers and registers skill activation and reference tools on reg.
 func RegisterSkillTools(reg *tool.Registry) {
-	// The project-level `.late/skills` directory is only scanned when
-	// project-local loading is enabled (see trust.ProjectLocalDisabled):
-	// a project's skills contribute instructions straight into the model's
-	// context and register their `scripts/` as executable tools, so an
-	// untrusted folder must not have its skills discovered at all —
-	// "cloning a repo" and "executing it" have to stay different things.
-	// The user-level (global) skills directory is the user's own state and
-	// is always scanned; when the folder IS trusted the behaviour is
-	// unchanged, project skills included.
-	skillDirs := []string{}
-	if userSkillsDir, err := pathutil.LateSkillsDir(); err == nil {
-		skillDirs = append(skillDirs, userSkillsDir)
-	}
-	if !trust.ProjectLocalDisabled() {
-		skillDirs = append(skillDirs, pathutil.LateProjectSkillsDir())
-	}
-
-	skills, err := skill.DiscoverSkills(skillDirs)
-	if err == nil && len(skills) > 0 {
-		skillMap := make(map[string]*skill.Skill)
+	// Project-local `.late/skills` is skipped when project-local loading is
+	// disabled (see trust.ProjectLocalDisabled). Cross-agent `.agents/skills`
+	// still loads as instruction-only (`NoScripts: true`) in safe mode so its
+	// SKILL.md docs are available without registering executable `scripts/`.
+	skillMap := make(map[string]*skill.Skill)
+	addSkills := func(dir string, noScripts bool) {
+		if dir == "" {
+			return
+		}
+		skills, err := skill.DiscoverSkills([]string{dir})
+		if err != nil {
+			return
+		}
 		for _, s := range skills {
+			if noScripts {
+				s.NoScripts = true
+			}
 			name := s.ID
 			if name == "" {
 				name = s.Metadata.Name
 			}
 			skillMap[name] = s
 		}
+	}
+	if userSkillsDir, err := pathutil.LateSkillsDir(); err == nil {
+		addSkills(userSkillsDir, false)
+	}
+	addSkills(pathutil.AgentsProjectSkillsDir(), trust.ProjectLocalDisabled())
+	if !trust.ProjectLocalDisabled() {
+		addSkills(pathutil.LateProjectSkillsDir(), false)
+	}
+
+	if len(skillMap) > 0 {
 		reg.Register(tool.ActivateSkillTool{
 			Skills: skillMap,
 			Reg:    reg,

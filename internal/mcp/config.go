@@ -27,6 +27,10 @@ type MCPServer struct {
 	Headers       map[string]string `json:"headers,omitempty"`
 	TransportType string            `json:"transportType,omitempty"` // "stdio", "sse", or "streamable-http"
 	Disabled      bool              `json:"disabled,omitempty"`
+	// SkipEnvExpand disables ${VAR} expansion for configs supplied directly
+	// by a protocol client (e.g. ACP session/new) whose values are already
+	// resolved literals.
+	SkipEnvExpand bool `json:"-"`
 	// Dir is set by Late (not serialized from JSON) when a plugin
 	// supplies the server. When non-empty and the transport is stdio,
 	// the subprocess is launched with `cmd.Dir = Dir` so that any

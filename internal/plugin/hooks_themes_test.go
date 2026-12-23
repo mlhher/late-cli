@@ -443,7 +443,7 @@ func TestBuildHookMiddlewares_EmptyWhenNoHooks(t *testing.T) {
 // 9. CallOnSessionStartHooks runs without panic on empty manager
 func TestCallOnSessionStartHooks_NoPanicOnEmpty(t *testing.T) {
 	pm := NewPluginManager(t.TempDir())
-	pm.CallOnSessionStartHooks()
+	pm.CallOnSessionStartHooks(t.Context())
 }
 
 // 9b. onSessionStart hooks receive an empty JSON object on stdin, matching
@@ -460,7 +460,7 @@ func TestCallOnSessionStartHooks_EmptyJSONStdin(t *testing.T) {
 	p.Path = pluginDir
 	pm.Add(p)
 
-	pm.CallOnSessionStartHooks()
+	pm.CallOnSessionStartHooks(t.Context())
 
 	got, err := os.ReadFile(capture)
 	if err != nil {

@@ -1963,7 +1963,7 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 			case "error":
 				s.Perf.abort()
 				s.State = StateIdle
-				if event.Error != nil && event.Error.Error() == "image_unsupported" {
+				if errors.Is(event.Error, common.ErrImageUnsupported) {
 					s.StatusText = "Model does not support images"
 					s.RenderedHistory = nil // Re-render to remove rolled-back message
 				} else {

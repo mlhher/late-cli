@@ -1,9 +1,12 @@
 package executor
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"late/internal/common"
@@ -173,6 +176,44 @@ func TestRegisterTools_SkillGateAppliesPerRegistration(t *testing.T) {
 		if names := discoveredSkillNames(t, reg); names["demo"] {
 			t.Errorf("%s registration discovered project skill 'demo' while project-local loading is disabled (skills: %s)", label, sortedSkillNames(names))
 		}
+	}
+}
+
+func TestRegisterTools_AgentsSkillsInstructionOnlyWhenProjectLocalDisabled(t *testing.T) {
+	sandboxSkillDirs(t)
+	t.Cleanup(func() { trust.SetProjectLocalDisabled(false) })
+	trust.SetProjectLocalDisabled(true)
+
+	projectDir := t.TempDir()
+	writeSkill(t, filepath.Join(projectDir, ".agents", "skills"), "repo-guide")
+	scriptsDir := filepath.Join(projectDir, ".agents", "skills", "repo-guide", "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptsDir, "run.sh"), []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(projectDir)
+
+	reg := common.NewToolRegistry()
+	RegisterTools(reg, nil)
+
+	activate, ok := reg.Get("activate_skill").(tool.ActivateSkillTool)
+	if !ok {
+		t.Fatalf("activate_skill not registered")
+	}
+	if _, found := activate.Skills["repo-guide"]; !found {
+		t.Fatalf("expected .agents/skills/repo-guide to be discovered")
+	}
+	out, err := activate.Execute(context.Background(), json.RawMessage(`{"name":"repo-guide"}`))
+	if err != nil {
+		t.Fatalf("activate_skill failed: %v", err)
+	}
+	if !strings.Contains(out, "Do the thing.") {
+		t.Fatalf("activate_skill output missing instructions: %q", out)
+	}
+	if reg.Get("skill_repo-guide_run_sh") != nil {
+		t.Fatalf("safe-mode .agents/skills must not register executable script tools")
 	}
 }
 

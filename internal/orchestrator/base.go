@@ -31,6 +31,7 @@ const queuedToolDeferralResult = "Not executed: a new message from the user arri
 
 // BaseOrchestrator implements common.Orchestrator and manages an agent's run loop.
 type BaseOrchestrator struct {
+	extraBody   map[string]any
 	id          string
 	sess        *session.Session
 	middlewares []common.ToolMiddleware
@@ -213,6 +214,13 @@ func (o *BaseOrchestrator) resetContextIfCancelled() {
 	}
 }
 
+// SetExtraBody sets request overrides for this agent only. Agents can share a client.
+func (o *BaseOrchestrator) SetExtraBody(body map[string]any) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.extraBody = body
+}
+
 func (o *BaseOrchestrator) SetMaxTurns(maxTurns int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -334,13 +342,18 @@ func (o *BaseOrchestrator) Submit(text string, images []string) error {
 	}
 
 	o.isRunning = true
-	// Clear any old cancellation state so a new run isn't instantly aborted
-	o.cancel = nil
-	// Reset the base context if it was already cancelled.
+	// Install cancellation before Submit returns, including the interval
+	// before the background loop starts.
+	if o.cancel != nil {
+		o.cancel()
+	}
 	o.resetContextIfCancelled()
+	ctx, cancel := context.WithCancel(o.ctx)
+	o.ctx, o.cancel = ctx, cancel
 	o.mu.Unlock()
 
 	if err := o.sess.AddMessage(msg); err != nil {
+		cancel()
 		o.mu.Lock()
 		o.isRunning = false
 		o.mu.Unlock()
@@ -349,7 +362,7 @@ func (o *BaseOrchestrator) Submit(text string, images []string) error {
 
 	o.eventCh <- common.StatusEvent{ID: o.id, Status: "thinking"}
 	// Start the run loop in a background goroutine
-	go o.run()
+	go o.run(ctx, cancel)
 	return nil
 }
 
@@ -360,9 +373,11 @@ func (o *BaseOrchestrator) Execute(text string) (string, error) {
 		return "", fmt.Errorf("orchestrator is already running")
 	}
 	o.isRunning = true
-	o.resetContextIfCancelled()
+	// Unlike Submit, keep a cancelled context: the parent may have been
+	// stopped while this worker was still being set up.
 	ctx, cancel := context.WithCancel(o.ctx)
 	o.cancel = cancel
+	extraBody := o.extraBody
 	o.ctx = ctx // Set the Context for this execution
 	o.mu.Unlock()
 
@@ -386,9 +401,29 @@ func (o *BaseOrchestrator) Execute(text string) (string, error) {
 		o.eventCh <- common.StatusEvent{ID: o.id, Status: "idle"}
 	}()
 
-	// Build extra body
-	var extraBody map[string]any
+	res, err := o.runLoop(ctx, extraBody)
 
+	if err != nil {
+		// Canceled runs follow the stop path, not the error path (no error
+		// box): a stop can surface here as the underlying stream error, e.g.
+		// when the retry backoff sleep is interrupted by ctx.Done(). We check
+		// ctx.Err() instead of IsStopRequested() because IsStopRequested()
+		// consumes the one-shot stopCh token. Emitting "closed" mirrors how a
+		// mid-stream cancel (nil error) is routed below.
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			o.eventCh <- common.StatusEvent{ID: o.id, Status: "closed"}
+			return res, err
+		}
+		o.eventCh <- common.StatusEvent{ID: o.id, Status: "error", Error: err}
+	} else {
+		o.eventCh <- common.StatusEvent{ID: o.id, Status: "closed"}
+	}
+	return res, err
+}
+
+// runLoop runs the agent until it has no more work, and reports its progress
+// as events.
+func (o *BaseOrchestrator) runLoop(ctx context.Context, extraBody map[string]any) (string, error) {
 	onStartTurn := func() {
 		if ctx.Err() != nil {
 			return
@@ -416,7 +451,7 @@ func (o *BaseOrchestrator) Execute(text string) (string, error) {
 		o.eventCh <- common.ContentEvent{ID: o.id, Usage: usage, Completed: true, Timings: timings}
 	}
 
-	res, err := executor.RunLoop(
+	return executor.RunLoop(
 		ctx,
 		o.sess,
 		o.maxTurns,
@@ -471,26 +506,19 @@ func (o *BaseOrchestrator) Execute(text string) (string, error) {
 		},
 		o.toolMiddlewares(),
 	)
-
-	if err != nil {
-		// Canceled runs follow the stop path, not the error path (no error
-		// box): a stop can surface here as the underlying stream error, e.g.
-		// when the retry backoff sleep is interrupted by ctx.Done(). We check
-		// ctx.Err() instead of IsStopRequested() because IsStopRequested()
-		// consumes the one-shot stopCh token. Emitting "closed" mirrors how a
-		// mid-stream cancel (nil error) is routed below.
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
-			o.eventCh <- common.StatusEvent{ID: o.id, Status: "closed"}
-			return res, err
-		}
-		o.eventCh <- common.StatusEvent{ID: o.id, Status: "error", Error: err}
-	} else {
-		o.eventCh <- common.StatusEvent{ID: o.id, Status: "closed"}
-	}
-	return res, err
 }
 
-func (o *BaseOrchestrator) run() {
+// clearRunning must precede the event that announces the end of a run: a
+// listener may Submit as soon as it sees that event.
+func (o *BaseOrchestrator) clearRunning() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.isRunning = false
+	o.pendingMsgs = nil
+}
+
+func (o *BaseOrchestrator) run(runCtx context.Context, cancel context.CancelFunc) {
+	defer cancel()
 	// The gate wait lives in this worker goroutine, never on the Submit
 	// caller's thread: an interactive submit during bootstrap must not
 	// block the TUI. run() waits on the gate before its first request, so
@@ -540,12 +568,9 @@ func (o *BaseOrchestrator) run() {
 			// would emit (the "idle" that resolves the TUI out of its
 			// stopping state, plus the StopRequestedEvent that marks the
 			// stop as honored).
+			o.clearRunning()
 			o.eventCh <- common.StatusEvent{ID: o.id, Status: "idle"}
 			o.eventCh <- common.StopRequestedEvent{ID: o.id}
-			o.mu.Lock()
-			o.isRunning = false
-			o.pendingMsgs = nil
-			o.mu.Unlock()
 			return
 		}
 		if timedOut {
@@ -555,115 +580,29 @@ func (o *BaseOrchestrator) run() {
 		}
 	}
 
-	o.mu.Lock()
-	o.resetContextIfCancelled()
-	ctx, cancel := context.WithCancel(o.ctx)
-	o.cancel = cancel
-	o.ctx = ctx // Set the context so Execute/RunLoop can share the cancelable context safely
-	o.mu.Unlock()
-
-	defer cancel() // Ensure we don't leak the context when run() finishes
+	o.mu.RLock()
+	extraBody := o.extraBody
+	o.mu.RUnlock()
 	defer func() {
 		o.mu.Lock()
-		o.isRunning = false
-		o.pendingMsgs = nil
+		if o.ctx == runCtx {
+			o.isRunning = false
+			o.pendingMsgs = nil
+		}
 		o.mu.Unlock()
 	}()
 
 	// Inject orchestrator ID into context for tool interactions
-	ctx = context.WithValue(ctx, common.OrchestratorIDKey, o.id)
+	ctx := context.WithValue(runCtx, common.OrchestratorIDKey, o.id)
 
 	for {
 		if ctx.Err() != nil {
+			o.clearRunning()
 			o.eventCh <- common.StatusEvent{ID: o.id, Status: "idle"}
 			break
 		}
 
-		onStartTurn := func() {
-			if ctx.Err() != nil {
-				return
-			}
-			o.RefreshContextSize(ctx)
-			o.mu.Lock()
-			msgs := o.pendingMsgs
-			o.pendingMsgs = nil
-			o.acc.Reset()
-			o.mu.Unlock()
-
-			for _, msg := range msgs {
-				_ = o.sess.AddMessage(msg)
-			}
-
-			o.eventCh <- common.StatusEvent{ID: o.id, Status: "thinking"}
-		}
-
-		onEndTurn := func() {
-			o.RefreshContextSize(ctx)
-			o.mu.Lock()
-			usage, timings := o.acc.Usage, o.acc.Timings
-			o.acc.Reset()
-			o.mu.Unlock()
-			o.eventCh <- common.ContentEvent{ID: o.id, Usage: usage, Completed: true, Timings: timings}
-		}
-
-		// Build extra body
-		var extraBody map[string]any
-
-		_, err := executor.RunLoop(
-			ctx,
-			o.sess,
-			o.maxTurns,
-			extraBody,
-			onStartTurn,
-			onEndTurn,
-			func(res common.StreamResult) {
-				o.mu.Lock()
-				o.acc.Append(res)
-				accCopy := o.acc // Copy for event
-				o.mu.Unlock()
-
-				o.eventCh <- common.ContentEvent{
-					ID:               o.id,
-					Content:          accCopy.Content,
-					ReasoningContent: accCopy.Reasoning,
-					ToolCalls:        accCopy.ToolCalls,
-					Usage:            accCopy.Usage,
-					Timings:          accCopy.Timings,
-					Progress:         accCopy.Progress,
-				}
-			},
-			func(ev common.RetryEvent) {
-				// The retry starts a fresh stream; reset the shared accumulator
-				// so the failed attempt's partial deltas do not prefix the
-				// retry's output in the TUI (the executor's local accumulator
-				// is already per-attempt; this one is per-turn).
-				o.mu.Lock()
-				o.acc.Reset()
-				o.mu.Unlock()
-
-				ev.ID = o.id // Route to this agent's AppState even if ctx lost the ID
-				// Non-blocking emit: a slow or stalled TUI must never delay the
-				// retry backoff loop. The buffered(100) eventCh may be full if
-				// the consumer lags; dropping a retry notice is acceptable,
-				// blocking the agent is not.
-				select {
-				case o.eventCh <- ev:
-				default:
-				}
-			},
-			func() {
-				// A retried attempt produced a response: emit the dedicated
-				// recovery event so the UI can toast immediately instead of
-				// guessing on the next turn's thinking event. Non-blocking:
-				// a dropped recovery notice is acceptable, blocking the
-				// agent is not.
-				select {
-				case o.eventCh <- common.RecoveryEvent{ID: o.id}:
-				default:
-				}
-			},
-			o.toolMiddlewares(),
-		)
+		_, err := o.runLoop(ctx, extraBody)
 
 		// Reset accumulator after finished or ready for next turn
 		o.mu.Lock()
@@ -699,7 +638,7 @@ func (o *BaseOrchestrator) run() {
 				if len(o.sess.History) > 0 && o.sess.History[len(o.sess.History)-1].Role == "user" {
 					o.sess.History = o.sess.History[:len(o.sess.History)-1]
 				}
-				o.eventCh <- common.StatusEvent{ID: o.id, Status: "error", Error: fmt.Errorf("image_unsupported")}
+				o.eventCh <- common.StatusEvent{ID: o.id, Status: "error", Error: common.ErrImageUnsupported}
 			} else if errors.Is(err, client.ErrContextExceeded) {
 				// Context exhaustion is NOT a rejected request body even
 				// though providers usually deliver it as a 400: the

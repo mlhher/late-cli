@@ -15,7 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
+
+	"late/internal/text"
 )
 
 type Config struct {
@@ -975,7 +976,7 @@ func (c *Client) formatError(resp *http.Response) error {
 			se.Code = apiErr.Error.Code
 		}
 		if apiErr.Error.Message != "" {
-			se.Body = truncateErrorText(apiErr.Error.Message, maxErrorMessageBytes)
+			se.Body = text.Cut(apiErr.Error.Message, maxErrorMessageBytes)
 		} else {
 			// JSON body without a structured message: fall back to the
 			// sanitized text so something is still diagnosable.
@@ -1061,24 +1062,7 @@ func sanitizeErrorText(s string, limit int) string {
 		lastSpace = false
 		b.WriteRune(r)
 	}
-	return truncateErrorText(strings.TrimSpace(b.String()), limit)
-}
-
-// truncateErrorText limits s to at most limit bytes without splitting a
-// multi-byte rune: when limit falls inside a rune, the cut moves back to the
-// start of that rune.
-func truncateErrorText(s string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	if len(s) <= limit {
-		return s
-	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return text.Cut(strings.TrimSpace(b.String()), limit)
 }
 
 func (c *Client) APIKey() string {

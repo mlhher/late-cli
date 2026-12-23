@@ -57,6 +57,10 @@ func LateProjectSkillsDir() string {
 	return filepath.Join(".late", "skills")
 }
 
+func AgentsProjectSkillsDir() string {
+	return filepath.Join(".agents", "skills")
+}
+
 func LatePluginsDir() (string, error) {
 	lateConfigDir, err := LateConfigDir()
 	if err != nil {

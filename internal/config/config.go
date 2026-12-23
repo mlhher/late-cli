@@ -36,6 +36,11 @@ type SubagentSettings struct {
 	Model   string
 }
 
+type ACPReasoning struct {
+	Levels       []string `json:"levels"`
+	ChatTemplate bool     `json:"chat_template,omitempty"`
+}
+
 type ModelSetting struct {
 	ID    string `json:"id,omitempty"`
 	URL   string `json:"url"`
@@ -84,6 +89,7 @@ const (
 
 // Config represents the application configuration.
 type Config struct {
+	ACPReasoning         map[string]ACPReasoning        `json:"acp_reasoning,omitempty"`
 	EnabledTools         map[string]bool                `json:"enabled_tools"`
 	EnabledExternalTools map[string]common.ExternalTool `json:"enabled_external_tools,omitempty"`
 	OpenAIBaseURL        string                         `json:"openai_base_url,omitempty"`

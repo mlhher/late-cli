@@ -629,10 +629,5 @@ func readFileContentWithCount(path string, countFunc func(string) int, contextLi
 	return fileBuf.String(), localMatchCount, nil
 }
 
-// truncateLine truncates a single line at 1000 chars to prevent context poisoning.
-func truncateLine(s string) string {
-	if len(s) > 1000 {
-		return s[:997] + "..."
-	}
-	return s
-}
+// truncateLine limits a single line to 1000 bytes to prevent context poisoning.
+func truncateLine(s string) string { return truncate(s, 1000) }

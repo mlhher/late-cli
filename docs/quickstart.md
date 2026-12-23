@@ -136,6 +136,43 @@ You can change models interactively using `/model` inside the TUI, or persist yo
 
 > Note: For backward compatibility, the older flat format using `openai_base_url`, `late_subagent_model`, etc., is also still supported.
 
+### Reasoning in T3 with `late acp`
+
+In `config.json`, list the reasoning levels each endpoint supports under `acp_reasoning`.
+Use the exact model name, including the full path for a local GGUF. A named profile's
+`id` takes precedence over its model name when both have entries.
+
+```json
+{
+  "acp_reasoning": {
+    "local-qwen": { "levels": ["off", "low", "high", "xhigh"], "chat_template": true },
+    "cloud-model": { "levels": ["low", "medium", "high"] }
+  }
+}
+```
+
+Start a new thread and choose **Planner reasoning** and **Worker reasoning** independently.
+Each worker setting follows its model, including workers routed by `agent_models`.
+Use `/model` to check the selections. **Default** leaves the request unchanged.
+
+Late sends `reasoning_effort` at the top level unless `chat_template` is true.
+For compatible llama.cpp templates, that setting sends the level inside
+`chat_template_kwargs` and uses `enable_thinking: false` for Off.
+
+### Plugins and images in T3 with `late acp`
+
+Globally installed plugins work under `late acp`: hooks, inline tools, MCP servers, skills
+and slash commands. Hooks also run for workers. `onToolCall` hooks run before T3 asks for
+approval, so you approve the arguments after a hook changed them. A call that a hook blocks
+shows up as failed. A hook that crashes or times out does not block: the call goes on to
+the normal approval. Late loads plugins when the thread starts, so start a new thread after
+you install or update one.
+
+> Project-local plugins in `.late/plugins` do not run under `late acp`, even in a trusted folder.
+
+If your server supports images but does not advertise it, start Late with
+`late acp --enable-images`.
+
 ---
 
 ## The TUI

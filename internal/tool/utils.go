@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"late/internal/text"
 )
 
 var (
@@ -74,12 +76,13 @@ func getToolParam(args json.RawMessage, key string) string {
 	return val
 }
 
-// truncate shortens a string to maxLen characters, adding "..." if truncated
+// truncate shortens a string to at most maxLen bytes, adding "..." if truncated.
+// It never leaves part of a character behind.
 func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen-3] + "..."
+	return text.Cut(s, maxLen-3) + "..."
 }
 
 // detectLineEnding returns the dominant line ending of the content.

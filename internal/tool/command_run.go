@@ -107,8 +107,13 @@ func (r commandResult) withNotes(output string) string {
 // timed out or been stopped through ctx. In the last two cases its whole process
 // tree is asked to exit and then killed. build must pass its context to
 // exec.CommandContext.
-func runCommand(ctx context.Context, timeout time.Duration, build func(context.Context) *exec.Cmd) commandResult {
-	result := commandResult{output: &outputCapture{}, timeout: timeout}
+func runCommand(ctx context.Context, timeout time.Duration, build func(context.Context) *exec.Cmd) (result commandResult) {
+	result = commandResult{output: &outputCapture{}, timeout: timeout}
+	defer func() {
+		if result.err != nil || result.timedOut || result.stopped {
+			MarkFailed(ctx)
+		}
+	}()
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
