@@ -1,9 +1,11 @@
 package tool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json" // used for hash generation
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -62,16 +64,15 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	}
 
 	// UTF-16 must be decoded before the binary check: UTF-16 text contains NUL
-	// bytes (every ASCII char carries a zero byte), so sniffing the raw bytes
-	// would misclassify readable text as binary.
+	// bytes (every ASCII char carries a zero byte), so the NUL scan below would
+	// misclassify readable text as binary.
 	var text string
 	if decoded, ok := decodeUTF16(data); ok {
 		text = decoded
+	} else if IsBinary(data) || bytes.HasPrefix(data, []byte("%PDF-")) {
+		mime := http.DetectContentType(data[:min(512, len(data))])
+		return fmt.Sprintf("binary file: %s (%s, %d bytes) — not shown as text", params.Path, mime, len(data)), nil
 	} else {
-		head := data[:min(512, len(data))]
-		if mime, binary := looksBinary(head); binary {
-			return fmt.Sprintf("binary file: %s (%s, %d bytes) — not shown as text", params.Path, mime, len(data)), nil
-		}
 		text = string(data)
 	}
 

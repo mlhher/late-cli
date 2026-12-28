@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"late/internal/common"
 	"late/internal/skill"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -921,10 +922,16 @@ func TestShellTool_Description(t *testing.T) {
 }
 
 // --- read_file binary detection / UTF-16 decoding -------------------------
+//
+// ReadFileTool decides binary-ness with IsBinary (a NUL-byte scan in the first
+// 8KB, see utils.go) plus a "%PDF-" prefix check; http.DetectContentType is
+// only used to label the notice's MIME string. So every binary fixture below
+// must be binary to IsBinary, not merely to a MIME sniffer.
 
 // minimalJPEG returns a byte slice that sniffs as image/jpeg: SOI, an APP0
-// (JFIF) segment, a stub DQT segment and EOI. It contains no '|' byte so the
-// "no line-number prefix" assertions cannot pass by accident.
+// (JFIF) segment, a stub DQT segment and EOI. It contains NUL bytes, so
+// IsBinary reports it as binary, and it contains no '|' byte so the "no
+// line-number prefix" assertions cannot pass by accident.
 func minimalJPEG() []byte {
 	return []byte{
 		0xFF, 0xD8, // SOI
@@ -938,7 +945,8 @@ func minimalJPEG() []byte {
 	}
 }
 
-// minimalGzip returns bytes starting with the gzip magic (1F 8B 08).
+// minimalGzip returns bytes starting with the gzip magic (1F 8B 08). The zero
+// bytes in the gzip header make IsBinary classify it as binary.
 func minimalGzip() []byte {
 	return []byte{
 		0x1F, 0x8B, 0x08, 0x00, // ID1, ID2, deflate CM, flags
@@ -1179,24 +1187,87 @@ func TestDecodeUTF16_SurrogatePairEmoji(t *testing.T) {
 	}
 }
 
-func TestLooksBinary_JSONIsNotBinary(t *testing.T) {
-	mime, binary := looksBinary([]byte(`{"a":1}`))
-	if binary {
-		t.Errorf("looksBinary(json) = (%q, true), want binary=false", mime)
+// TestReadFileTool_CSVStartingWithBMWStaysText is a regression test for a trap
+// that only appears when a MIME sniffer is used to decide binary-ness:
+// http.DetectContentType reads the leading "BM" as the BMP (image/bmp) magic,
+// so a sniffing classifier would refuse a plain CSV. The fixture is text.
+func TestReadFileTool_CSVStartingWithBMWStaysText(t *testing.T) {
+	content := "BMW,320i,2020\nAudi,A4,2021\n"
+	data := []byte(content)
+	filePath := writeTempBytes(t, "cars.csv", data)
+
+	// Pin the trap: this test only means something while the sniffer alone
+	// would have misclassified the file as an image.
+	if mime := http.DetectContentType(data); !strings.Contains(mime, "image/bmp") {
+		t.Fatalf("fixture no longer trips the sniffer: http.DetectContentType = %q, want it to contain %q", mime, "image/bmp")
 	}
-	if mime == "" {
-		t.Error("looksBinary(json) returned an empty MIME type")
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	if strings.Contains(result, "binary file") {
+		t.Fatalf("expected CSV to be returned as text, got binary notice %q", result)
+	}
+	if !strings.Contains(result, "1|BMW,320i,2020") {
+		t.Errorf("expected line-numbered first line, got %q", result)
+	}
+	if !strings.Contains(result, "2|Audi,A4,2021") {
+		t.Errorf("expected line-numbered second line, got %q", result)
 	}
 }
 
-func TestLooksBinary_ClassifiesBinaryAndText(t *testing.T) {
-	if mime, binary := looksBinary(minimalJPEG()); !binary || !strings.Contains(mime, "image/jpeg") {
-		t.Errorf("looksBinary(jpeg) = (%q, %v), want (image/jpeg, true)", mime, binary)
+// TestReadFileTool_BackspaceLogStaysText covers the same trap from the other
+// side: backspace bytes are control characters that http.DetectContentType
+// rejects as binary, but a progress log ending in "20%" is perfectly readable
+// text and must be returned as such.
+func TestReadFileTool_BackspaceLogStaysText(t *testing.T) {
+	content := "Progress 10%\b\b\b20%\nDone\n"
+	data := []byte(content)
+	filePath := writeTempBytes(t, "progress.log", data)
+
+	// Pin the trap: the sniffer alone calls this octet-stream.
+	if mime := http.DetectContentType(data); mime != "application/octet-stream" {
+		t.Fatalf("fixture no longer trips the sniffer: http.DetectContentType = %q, want %q", mime, "application/octet-stream")
 	}
-	if mime, binary := looksBinary([]byte("abc\x00def")); !binary {
-		t.Errorf("looksBinary(nul bytes) = (%q, false), want binary=true", mime)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
 	}
-	if mime, binary := looksBinary([]byte("just some plain text\n")); binary || !strings.Contains(mime, "text/plain") {
-		t.Errorf("looksBinary(text) = (%q, %v), want (text/plain, false)", mime, binary)
+
+	if strings.Contains(result, "binary file") {
+		t.Fatalf("expected log to be returned as text, got binary notice %q", result)
 	}
+	if !strings.Contains(result, "1|Progress 10%\b\b\b20%") {
+		t.Errorf("expected line-numbered progress line, got %q", result)
+	}
+	if !strings.Contains(result, "2|Done") {
+		t.Errorf("expected line-numbered second line, got %q", result)
+	}
+}
+
+// TestReadFileTool_PDFPrefixIsBinary covers the explicit "%PDF-" check: the
+// fixture has no NUL byte at all, so IsBinary alone returns false and only the
+// prefix check can refuse it.
+func TestReadFileTool_PDFPrefixIsBinary(t *testing.T) {
+	data := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n")
+	if IsBinary(data) {
+		t.Fatalf("fixture must contain no NUL byte so IsBinary does not fire, got % x", data)
+	}
+	filePath := writeTempBytes(t, "doc.pdf", data)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	assertBinaryNotice(t, result, filePath, "application/pdf", len(data))
 }
