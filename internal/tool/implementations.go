@@ -61,7 +61,21 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		return "", err
 	}
 
-	lines := strings.Split(string(data), "\n")
+	// UTF-16 must be decoded before the binary check: UTF-16 text contains NUL
+	// bytes (every ASCII char carries a zero byte), so sniffing the raw bytes
+	// would misclassify readable text as binary.
+	var text string
+	if decoded, ok := decodeUTF16(data); ok {
+		text = decoded
+	} else {
+		head := data[:min(512, len(data))]
+		if mime, binary := looksBinary(head); binary {
+			return fmt.Sprintf("binary file: %s (%s, %d bytes) — not shown as text", params.Path, mime, len(data)), nil
+		}
+		text = string(data)
+	}
+
+	lines := strings.Split(text, "\n")
 	totalLines := len(lines)
 
 	type lineInfo struct {

@@ -2,6 +2,7 @@ package tool
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"late/internal/common"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 func approvedContext() context.Context {
@@ -916,4 +918,285 @@ func TestShellTool_Description(t *testing.T) {
 			}
 		}
 	})
+}
+
+// --- read_file binary detection / UTF-16 decoding -------------------------
+
+// minimalJPEG returns a byte slice that sniffs as image/jpeg: SOI, an APP0
+// (JFIF) segment, a stub DQT segment and EOI. It contains no '|' byte so the
+// "no line-number prefix" assertions cannot pass by accident.
+func minimalJPEG() []byte {
+	return []byte{
+		0xFF, 0xD8, // SOI
+		0xFF, 0xE0, 0x00, 0x10, // APP0, length 16
+		'J', 'F', 'I', 'F', 0x00, // "JFIF\0"
+		0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, // version/units/density/thumb
+		0xFF, 0xDB, 0x00, 0x43, 0x00, // DQT
+		'p', 'a', 'y', 'l', 'o', 'a', 'd',
+		0x00, 0x02, 0x04, 0x06,
+		0xFF, 0xD9, // EOI
+	}
+}
+
+// minimalGzip returns bytes starting with the gzip magic (1F 8B 08).
+func minimalGzip() []byte {
+	return []byte{
+		0x1F, 0x8B, 0x08, 0x00, // ID1, ID2, deflate CM, flags
+		0x00, 0x00, 0x00, 0x00, // mtime
+		0x00, 0x03, // XFL, OS
+		'h', 'i',
+		0x00, 0x02, 0x04, 0x06,
+	}
+}
+
+// utf16LE encodes s as UTF-16 little-endian code units with no BOM.
+func utf16LE(s string) []byte {
+	units := utf16.Encode([]rune(s))
+	out := make([]byte, 0, 2*len(units))
+	for _, u := range units {
+		var b [2]byte
+		binary.LittleEndian.PutUint16(b[:], u)
+		out = append(out, b[0], b[1])
+	}
+	return out
+}
+
+// utf16LEWithBOM returns the UTF-16LE encoding of s prefixed with the FF FE BOM.
+func utf16LEWithBOM(s string) []byte {
+	return append([]byte{0xFF, 0xFE}, utf16LE(s)...)
+}
+
+// writeTempBytes writes data into a fresh per-test temp dir and returns the
+// slash-separated path so it can be embedded in JSON args verbatim.
+func writeTempBytes(t *testing.T, name string, data []byte) string {
+	t.Helper()
+	filePath := filepath.ToSlash(filepath.Join(t.TempDir(), name))
+	if err := os.WriteFile(filePath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	return filePath
+}
+
+// assertBinaryNotice checks the shape of the refusal text produced by
+// ReadFileTool for binary files: no content, no line numbers, just the notice.
+func assertBinaryNotice(t *testing.T, result, path, wantMime string, wantBytes int) {
+	t.Helper()
+	if !strings.HasPrefix(result, "binary file: ") {
+		t.Errorf("expected result to start with %q, got %q", "binary file: ", result)
+	}
+	if !strings.HasSuffix(result, "— not shown as text") {
+		t.Errorf("expected result to end with %q, got %q", "— not shown as text", result)
+	}
+	if !strings.Contains(result, path) {
+		t.Errorf("expected notice to name the path %q, got %q", path, result)
+	}
+	if wantMime != "" && !strings.Contains(result, wantMime) {
+		t.Errorf("expected notice to mention MIME %q, got %q", wantMime, result)
+	}
+	if !strings.Contains(result, fmt.Sprintf("%d bytes", wantBytes)) {
+		t.Errorf("expected notice to report %d bytes, got %q", wantBytes, result)
+	}
+	for _, prefix := range []string{"1|", "2|"} {
+		if strings.Contains(result, prefix) {
+			t.Errorf("expected no line-number prefix %q in binary notice, got %q", prefix, result)
+		}
+	}
+	if len(result) >= 200 {
+		t.Errorf("expected a short binary notice (<200 chars), got %d: %q", len(result), result)
+	}
+}
+
+func TestReadFileTool_JPEGBytesIsBinary(t *testing.T) {
+	jpeg := minimalJPEG()
+	filePath := writeTempBytes(t, "photo.jpg", jpeg)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	assertBinaryNotice(t, result, filePath, "image/jpeg", len(jpeg))
+}
+
+func TestReadFileTool_GzipBytesIsBinary(t *testing.T) {
+	gz := minimalGzip()
+	filePath := writeTempBytes(t, "archive.gz", gz)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	assertBinaryNotice(t, result, filePath, "gzip", len(gz))
+}
+
+func TestReadFileTool_NulBytesIsBinary(t *testing.T) {
+	data := []byte("abc\x00def")
+	filePath := writeTempBytes(t, "nul.dat", data)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	// A NUL byte with no UTF-16 BOM is decisive evidence of binary content;
+	// the sniffed MIME type is not asserted here, only the notice shape.
+	assertBinaryNotice(t, result, filePath, "", len(data))
+}
+
+func TestReadFileTool_SVGStaysText(t *testing.T) {
+	content := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+		"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\"/></svg>\n"
+	filePath := writeTempBytes(t, "drawing.svg", []byte(content))
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	if strings.HasPrefix(result, "binary file: ") {
+		t.Fatalf("expected SVG to be returned as text, got binary notice %q", result)
+	}
+	if !strings.Contains(result, "1|<?xml") {
+		t.Errorf("expected line-numbered XML declaration, got %q", result)
+	}
+	if !strings.Contains(result, "2|<svg") {
+		t.Errorf("expected line-numbered SVG element, got %q", result)
+	}
+	if !strings.Contains(result, "/svg>") {
+		t.Errorf("expected SVG content in output, got %q", result)
+	}
+}
+
+func TestReadFileTool_UTF16LEWithBOMIsDecoded(t *testing.T) {
+	filePath := writeTempBytes(t, "utf16.txt", utf16LEWithBOM("hi\nyo\n"))
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	expected := "1|hi\n2|yo\n3|\n"
+	if result != expected {
+		t.Errorf("Expected:\n%q\nGot:\n%q", expected, result)
+	}
+	if strings.ContainsRune(result, 0) {
+		t.Errorf("decoded UTF-16 output must not contain a NUL byte, got %q", result)
+	}
+	if strings.ContainsRune(result, '\uFEFF') {
+		t.Errorf("decoded UTF-16 output must not keep the BOM, got %q", result)
+	}
+}
+
+func TestReadFileTool_UTF16LEWithoutBOMIsBinary(t *testing.T) {
+	data := utf16LE("hi\nyo\n")
+	filePath := writeTempBytes(t, "utf16-nobom.txt", data)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	// UTF-16 without a BOM is not guessed; the NUL bytes make it binary.
+	assertBinaryNotice(t, result, filePath, "", len(data))
+}
+
+func TestReadFileTool_BinaryIgnoresInvalidRange(t *testing.T) {
+	jpeg := minimalJPEG()
+	filePath := writeTempBytes(t, "photo.jpg", jpeg)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `", "start_line": 5, "end_line": 2}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	if strings.Contains(result, "Invalid range") {
+		t.Errorf("expected binary notice instead of a range error, got %q", result)
+	}
+	assertBinaryNotice(t, result, filePath, "image/jpeg", len(jpeg))
+}
+
+func TestDecodeUTF16_NoBOM(t *testing.T) {
+	text, ok := decodeUTF16(utf16LE("hello"))
+	if ok || text != "" {
+		t.Errorf("decodeUTF16(BOM-less) = (%q, %v), want (\"\", false)", text, ok)
+	}
+
+	// Too short to even carry a BOM.
+	text, ok = decodeUTF16([]byte{0xFF})
+	if ok || text != "" {
+		t.Errorf("decodeUTF16(single byte) = (%q, %v), want (\"\", false)", text, ok)
+	}
+
+	text, ok = decodeUTF16(nil)
+	if ok || text != "" {
+		t.Errorf("decodeUTF16(nil) = (%q, %v), want (\"\", false)", text, ok)
+	}
+}
+
+func TestDecodeUTF16_DropsTrailingOddByte(t *testing.T) {
+	// BOM + one code unit ('h') + a stray trailing byte that cannot form a unit.
+	data := []byte{0xFF, 0xFE, 'h', 0x00, 0x41}
+	text, ok := decodeUTF16(data)
+	if !ok {
+		t.Fatalf("decodeUTF16(%x) = (_, false), want true", data)
+	}
+	if text != "h" {
+		t.Errorf("decodeUTF16(%x) = %q, want %q", data, text, "h")
+	}
+}
+
+func TestDecodeUTF16_SurrogatePairEmoji(t *testing.T) {
+	data := utf16LEWithBOM("\U0001F600")
+	// Sanity check the fixture: BOM (2) + a surrogate pair (2 units = 4 bytes).
+	if len(data) != 2+4 {
+		t.Fatalf("fixture should be a BOM plus one surrogate pair, got %d bytes: % x", len(data), data)
+	}
+
+	text, ok := decodeUTF16(data)
+	if !ok {
+		t.Fatal("decodeUTF16(emoji) = (_, false), want true")
+	}
+	if text != "\U0001F600" {
+		t.Errorf("decodeUTF16(emoji) = %q, want %q", text, "\U0001F600")
+	}
+	if runes := []rune(text); len(runes) != 1 {
+		t.Errorf("expected a single rune for the emoji, got %d: %q", len(runes), text)
+	}
+}
+
+func TestLooksBinary_JSONIsNotBinary(t *testing.T) {
+	mime, binary := looksBinary([]byte(`{"a":1}`))
+	if binary {
+		t.Errorf("looksBinary(json) = (%q, true), want binary=false", mime)
+	}
+	if mime == "" {
+		t.Error("looksBinary(json) returned an empty MIME type")
+	}
+}
+
+func TestLooksBinary_ClassifiesBinaryAndText(t *testing.T) {
+	if mime, binary := looksBinary(minimalJPEG()); !binary || !strings.Contains(mime, "image/jpeg") {
+		t.Errorf("looksBinary(jpeg) = (%q, %v), want (image/jpeg, true)", mime, binary)
+	}
+	if mime, binary := looksBinary([]byte("abc\x00def")); !binary {
+		t.Errorf("looksBinary(nul bytes) = (%q, false), want binary=true", mime)
+	}
+	if mime, binary := looksBinary([]byte("just some plain text\n")); binary || !strings.Contains(mime, "text/plain") {
+		t.Errorf("looksBinary(text) = (%q, %v), want (text/plain, false)", mime, binary)
+	}
 }
