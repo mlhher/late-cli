@@ -595,6 +595,7 @@ func main() {
 			resolvedClientConfig.BaseURL = setting.URL
 			resolvedClientConfig.APIKey = setting.Key
 			resolvedClientConfig.Model = setting.Model
+			resolvedClientConfig.SessionIDHeaderName = setting.SessionIDHeaderName
 		}
 	}
 	resolvedSubagentConfig := appconfig.ResolveSubagentSettings(appConfig, resolvedOpenAIConfig)
@@ -637,13 +638,18 @@ func main() {
 		resolvedSubagentConfig.BaseURL != resolvedClientConfig.BaseURL ||
 		resolvedSubagentConfig.APIKey != resolvedClientConfig.APIKey ||
 		resolvedSubagentConfig.Model != resolvedClientConfig.Model {
+		subagentSessionIDHeader := ""
+		if strings.TrimRight(resolvedSubagentConfig.BaseURL, "/") == strings.TrimRight(resolvedClientConfig.BaseURL, "/") {
+			subagentSessionIDHeader = resolvedClientConfig.SessionIDHeaderName
+		}
 		subagentClient = client.NewClient(client.Config{
-			BaseURL:      resolvedSubagentConfig.BaseURL,
-			APIKey:       resolvedSubagentConfig.APIKey,
-			Model:        resolvedSubagentConfig.Model,
-			EnableImages: *enableImagesReq,
-			LogitBias:    explicitSubagentLogitBias,
-			AppVersion:   common.Version,
+			BaseURL:             resolvedSubagentConfig.BaseURL,
+			APIKey:              resolvedSubagentConfig.APIKey,
+			Model:               resolvedSubagentConfig.Model,
+			SessionIDHeaderName: subagentSessionIDHeader,
+			EnableImages:        *enableImagesReq,
+			LogitBias:           explicitSubagentLogitBias,
+			AppVersion:          common.Version,
 		})
 		if appConfig != nil {
 			if setting, ok := appConfig.GetModelForAgent("subagent"); ok {
@@ -1151,12 +1157,13 @@ func initialBootstrapStatus(loadErr error) string {
 
 func newModelClient(ctx context.Context, setting appconfig.ModelSetting, enableImages bool, logitBias map[string]int) *client.Client {
 	c := client.NewClient(client.Config{
-		BaseURL:      setting.URL,
-		APIKey:       setting.Key,
-		Model:        setting.Model,
-		EnableImages: enableImages,
-		LogitBias:    logitBias,
-		AppVersion:   common.Version,
+		BaseURL:             setting.URL,
+		APIKey:              setting.Key,
+		Model:               setting.Model,
+		SessionIDHeaderName: setting.SessionIDHeaderName,
+		EnableImages:        enableImages,
+		LogitBias:           logitBias,
+		AppVersion:          common.Version,
 	})
 	// An explicit context-size-tokens declaration must be applied BEFORE
 	// DiscoverBackend: the setter marks the value explicit, so discovery

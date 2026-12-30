@@ -17,9 +17,9 @@ type capturedRequest struct {
 }
 
 // captureTransport answers chat completion requests locally (no network) and
-// records them, so tests can point a client at an opencode.ai base URL and
-// inspect exactly what would have been sent. Every other path (backend
-// discovery probes) gets a 404 so the backend stays generic.
+// records them, so tests can point a client at any base URL and inspect
+// exactly what would have been sent. Every other path (backend discovery
+// probes) gets a 404 so the backend stays generic.
 type captureTransport struct {
 	mu       sync.Mutex
 	requests []capturedRequest
@@ -63,9 +63,13 @@ func (ct *captureTransport) last(t *testing.T) capturedRequest {
 	return ct.requests[len(ct.requests)-1]
 }
 
-func newCaptureClient(baseURL string) (*Client, *captureTransport) {
+func newSessionHeaderClient(baseURL, headerName string) (*Client, *captureTransport) {
 	ct := &captureTransport{}
-	c := NewClient(Config{BaseURL: baseURL, Model: "test-model"})
+	c := NewClient(Config{
+		BaseURL:             baseURL,
+		Model:               "test-model",
+		SessionIDHeaderName: headerName,
+	})
 	c.httpClient = &http.Client{Transport: ct}
 	return c, ct
 }
@@ -85,20 +89,53 @@ func sendBoth(t *testing.T, c *Client, ct *captureTransport, req ChatCompletionR
 	return []capturedRequest{nonStream, stream}
 }
 
-func TestOpenCodeSessionHeader_SentToOpenCode(t *testing.T) {
-	for _, baseURL := range []string{
-		"https://opencode.ai/inference/go/openai/v1",
-		"https://opencode.ai/inference/openai/v1",
-		"https://api.opencode.ai/v1",
-	} {
-		t.Run(baseURL, func(t *testing.T) {
-			c, ct := newCaptureClient(baseURL)
+func headerValuePresent(header http.Header, value string) bool {
+	for _, values := range header {
+		for _, v := range values {
+			if v == value {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestSessionHeader_SentWithConfiguredName(t *testing.T) {
+	cases := []struct {
+		name    string
+		baseURL string
+		header  string
+	}{
+		{
+			name:    "litellm",
+			baseURL: "https://litellm.example.com/v1",
+			header:  "x-litellm-session-id",
+		},
+		{
+			name:    "opencode",
+			baseURL: "https://opencode.ai/inference/go/openai/v1",
+			header:  "x-opencode-session",
+		},
+		{
+			name:    "commandcode",
+			baseURL: "https://api.commandcode.ai/provider/v1",
+			header:  "CommandCode-Session-Id",
+		},
+		{
+			name:    "localhost",
+			baseURL: "http://localhost:9931",
+			header:  "X-Session-Trace",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, ct := newSessionHeaderClient(tc.baseURL, tc.header)
 			req := defaultRequest()
 			req.SessionID = "ses_test123"
 
 			for i, got := range sendBoth(t, c, ct, req) {
-				if v := got.header.Get("x-opencode-session"); v != "ses_test123" {
-					t.Errorf("request %d: x-opencode-session = %q, want %q", i, v, "ses_test123")
+				if v := got.header.Get(tc.header); v != "ses_test123" {
+					t.Errorf("request %d: %s = %q, want %q", i, tc.header, v, "ses_test123")
 				}
 				if strings.Contains(got.body, "ses_test123") {
 					t.Errorf("request %d: session ID leaked into the JSON body: %s", i, got.body)
@@ -111,22 +148,20 @@ func TestOpenCodeSessionHeader_SentToOpenCode(t *testing.T) {
 	}
 }
 
-func TestOpenCodeSessionHeader_NotSentToOtherHosts(t *testing.T) {
+func TestSessionHeader_NotSentWithoutConfiguredName(t *testing.T) {
 	for _, baseURL := range []string{
+		"https://api.deepseek.com",
+		"https://opencode.ai/inference/go/openai/v1",
 		"http://localhost:9931",
-		"https://openrouter.ai/api/v1",
-		"https://notopencode.ai/v1",
-		"https://opencode.ai.example.com/v1",
-		"https://example.com/opencode.ai/v1",
 	} {
 		t.Run(baseURL, func(t *testing.T) {
-			c, ct := newCaptureClient(baseURL)
+			c, ct := newSessionHeaderClient(baseURL, "")
 			req := defaultRequest()
 			req.SessionID = "ses_test123"
 
 			for i, got := range sendBoth(t, c, ct, req) {
-				if v := got.header.Get("x-opencode-session"); v != "" {
-					t.Errorf("request %d: x-opencode-session = %q, want no header", i, v)
+				if headerValuePresent(got.header, "ses_test123") {
+					t.Errorf("request %d: session ID sent in a header although no session_id_header_name is configured: %v", i, got.header)
 				}
 				if strings.Contains(got.body, "ses_test123") {
 					t.Errorf("request %d: session ID leaked into the JSON body: %s", i, got.body)
@@ -136,12 +171,14 @@ func TestOpenCodeSessionHeader_NotSentToOtherHosts(t *testing.T) {
 	}
 }
 
-func TestOpenCodeSessionHeader_OmittedWithoutSessionID(t *testing.T) {
-	c, ct := newCaptureClient("https://opencode.ai/inference/go/openai/v1")
+func TestSessionHeader_OmittedWithoutSessionID(t *testing.T) {
+	const headerName = "x-opencode-session"
+	c, ct := newSessionHeaderClient("https://opencode.ai/inference/go/openai/v1", headerName)
 
 	for i, got := range sendBoth(t, c, ct, defaultRequest()) {
-		if _, present := got.header["X-Opencode-Session"]; present {
-			t.Errorf("request %d: x-opencode-session sent without a session ID: %q", i, got.header.Get("x-opencode-session"))
+		key := http.CanonicalHeaderKey(headerName)
+		if _, present := got.header[key]; present {
+			t.Errorf("request %d: %s sent without a session ID: %q", i, headerName, got.header.Get(headerName))
 		}
 	}
 }

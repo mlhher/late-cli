@@ -1315,3 +1315,30 @@ func TestResolveVTECompat(t *testing.T) {
 		})
 	}
 }
+
+// TestUnmarshalConfig_SessionIDHeaderNameAccepted pins that the per-model
+// session_id_header_name key decodes from config.json and is optional: models
+// whose provider needs no session header keep an empty name.
+func TestUnmarshalConfig_SessionIDHeaderNameAccepted(t *testing.T) {
+	content := []byte(`{"models": [
+		{"id": "litellm", "url": "https://litellm.example.com/v1", "key": "k", "model": "m", "session_id_header_name": "x-litellm-session-id"},
+		{"id": "commandcode", "url": "https://api.commandcode.ai/provider/v1", "key": "k", "model": "m", "session_id_header_name": "CommandCode-Session-Id"},
+		{"id": "deepseek", "url": "https://api.deepseek.com", "key": "k", "model": "m"}
+	]}`)
+	var cfg Config
+	if err := json.Unmarshal(content, &cfg); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if len(cfg.Models) != 3 {
+		t.Fatalf("got %d models entries, want 3", len(cfg.Models))
+	}
+	if got := cfg.Models[0].SessionIDHeaderName; got != "x-litellm-session-id" {
+		t.Errorf("litellm SessionIDHeaderName = %q, want x-litellm-session-id", got)
+	}
+	if got := cfg.Models[1].SessionIDHeaderName; got != "CommandCode-Session-Id" {
+		t.Errorf("commandcode SessionIDHeaderName = %q, want CommandCode-Session-Id", got)
+	}
+	if got := cfg.Models[2].SessionIDHeaderName; got != "" {
+		t.Errorf("deepseek SessionIDHeaderName = %q, want empty", got)
+	}
+}
