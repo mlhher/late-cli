@@ -172,7 +172,7 @@ type ChatCompletionRequest struct {
 	// SessionID identifies the conversation this request belongs to. It is
 	// never part of the JSON body; when the model config names a session
 	// header (Config.SessionIDHeaderName), it is sent there instead (see
-	// applySessionHeader).
+	// applySessionHeader). OpenCode hosts default to x-opencode-session.
 	SessionID string `json:"-"`
 }
 

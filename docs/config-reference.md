@@ -171,8 +171,10 @@ Each element of the `models` array is an object:
   conversation's session ID for providers that require per-session affinity
   (e.g. `x-opencode-session` for OpenCode Go, `x-litellm-session-id` for
   LiteLLM, `CommandCode-Session-Id` for CommandCode). The session ID is
-  random, stable within one conversation, and replaced on `/new`. Leave empty
-  for providers that use no session header; no header is sent then.
+  random, stable within one conversation, and replaced on `/new`. OpenCode
+  hosts default to `x-opencode-session` when this is omitted, so existing
+  OpenCode Go configs need no change; other providers send no header when it
+  is empty.
 * `context-size-tokens` (number, optional, default `0` = unknown) — declares
   the model's context window in tokens for backends that never advertise it.
   llama.cpp is auto-discovered (the `/props` and `/v1/models` probes read

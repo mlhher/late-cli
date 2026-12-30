@@ -46,7 +46,8 @@ type ModelSetting struct {
 	// session ID for providers that require one (e.g. "x-opencode-session" for
 	// OpenCode Go, "x-litellm-session-id" for LiteLLM, "CommandCode-Session-Id"
 	// for CommandCode). Leave empty for providers that use no session header;
-	// no header is sent then.
+	// OpenCode hosts still default to x-opencode-session, and no header is
+	// sent to other providers.
 	SessionIDHeaderName string `json:"session_id_header_name,omitempty"`
 
 	// ContextSizeTokens declares the model's context window in tokens for

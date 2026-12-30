@@ -46,9 +46,9 @@ func (sc *sessionHeaderCapture) RoundTrip(r *http.Request) (*http.Response, erro
 	}, nil
 }
 
-func newSessionHeaderClient(capture *sessionHeaderCapture, headerName string) *client.Client {
+func newSessionHeaderClient(capture *sessionHeaderCapture, baseURL, headerName string) *client.Client {
 	c := client.NewClient(client.Config{
-		BaseURL:             "https://api.commandcode.ai/provider/v1",
+		BaseURL:             baseURL,
 		Model:               "test-model",
 		SessionIDHeaderName: headerName,
 	})
@@ -85,7 +85,7 @@ func userHistory() []client.ChatMessage {
 func TestSessionHeader_StableWithinConversation(t *testing.T) {
 	const headerName = "x-litellm-session-id"
 	capture := &sessionHeaderCapture{headerName: headerName}
-	s := New(newSessionHeaderClient(capture, headerName), "", userHistory(), "", false)
+	s := New(newSessionHeaderClient(capture, "https://litellm.example.com/v1", headerName), "", userHistory(), "", false)
 
 	first := streamOnce(t, s, capture)
 	if first == "" {
@@ -107,7 +107,7 @@ func TestSessionHeader_NewConversationGetsNewID(t *testing.T) {
 	const headerName = "CommandCode-Session-Id"
 	capture := &sessionHeaderCapture{headerName: headerName}
 	historyPath := filepath.Join(t.TempDir(), "session-test.json")
-	s := New(newSessionHeaderClient(capture, headerName), historyPath, userHistory(), "", false)
+	s := New(newSessionHeaderClient(capture, "https://api.commandcode.ai/provider/v1", headerName), historyPath, userHistory(), "", false)
 
 	before := streamOnce(t, s, capture)
 
@@ -132,7 +132,7 @@ func TestSessionHeader_EachSessionHasItsOwnID(t *testing.T) {
 	// in Late when the subagent uses the same model settings.
 	const headerName = "x-opencode-session"
 	capture := &sessionHeaderCapture{headerName: headerName}
-	c := newSessionHeaderClient(capture, headerName)
+	c := newSessionHeaderClient(capture, "https://opencode.ai/inference/go/openai/v1", headerName)
 	root := New(c, "", userHistory(), "", false)
 	sub := NewSubagentSession(c, "", userHistory(), "")
 
@@ -152,10 +152,11 @@ func TestSessionHeader_KeptAcrossClientSwitch(t *testing.T) {
 	// conversation, and so its session ID, stays the same.
 	const headerName = "x-opencode-session"
 	capture := &sessionHeaderCapture{headerName: headerName}
-	s := New(newSessionHeaderClient(capture, headerName), "", userHistory(), "", false)
+	const baseURL = "https://opencode.ai/inference/go/openai/v1"
+	s := New(newSessionHeaderClient(capture, baseURL, headerName), "", userHistory(), "", false)
 
 	before := streamOnce(t, s, capture)
-	s.SetClient(newSessionHeaderClient(capture, headerName))
+	s.SetClient(newSessionHeaderClient(capture, baseURL, headerName))
 	after := streamOnce(t, s, capture)
 
 	if before == "" || after != before {
@@ -166,9 +167,19 @@ func TestSessionHeader_KeptAcrossClientSwitch(t *testing.T) {
 func TestSessionHeader_NotSentWithoutHeaderName(t *testing.T) {
 	const probedHeader = "x-opencode-session"
 	capture := &sessionHeaderCapture{headerName: probedHeader}
-	s := New(newSessionHeaderClient(capture, ""), "", userHistory(), "", false)
+	s := New(newSessionHeaderClient(capture, "https://api.commandcode.ai/provider/v1", ""), "", userHistory(), "", false)
 
 	if got := streamOnce(t, s, capture); got != "" {
-		t.Fatalf("%s = %q, want no header when session_id_header_name is empty", probedHeader, got)
+		t.Fatalf("%s = %q, want no header when session_id_header_name is empty on a non-OpenCode host", probedHeader, got)
+	}
+}
+
+func TestSessionHeader_OpenCodeDefaultWhenUnconfigured(t *testing.T) {
+	const headerName = "x-opencode-session"
+	capture := &sessionHeaderCapture{headerName: headerName}
+	s := New(newSessionHeaderClient(capture, "https://opencode.ai/inference/go/openai/v1", ""), "", userHistory(), "", false)
+
+	if got := streamOnce(t, s, capture); got == "" {
+		t.Fatalf("%s is empty, want the OpenCode default header without session_id_header_name config", headerName)
 	}
 }

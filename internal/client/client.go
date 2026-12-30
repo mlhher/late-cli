@@ -88,15 +88,35 @@ func (c *Client) applyHeaders(req *http.Request) {
 	}
 }
 
+// openCodeSessionHeader is the per-conversation header OpenCode uses to pin a
+// conversation to one backend (prompt-cache affinity). OpenCode Go rejects
+// requests without it.
+const openCodeSessionHeader = "x-opencode-session"
+
+// isOpenCodeHost reports whether baseURL points at opencode.ai or one of its
+// subdomains.
+func isOpenCodeHost(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai")
+}
+
 // applySessionHeader sends the conversation's session ID in the header named
-// by the model configuration, when there is both a header name and a session
-// ID. Providers that do not ask for a session header (SessionIDHeaderName empty)
-// leave requests unchanged.
+// by the model configuration. When no name is configured, OpenCode hosts keep
+// their default x-opencode-session header so existing OpenCode Go setups keep
+// working unchanged; every other provider sends no session header.
 func (c *Client) applySessionHeader(req *http.Request, sessionID string) {
-	if sessionID == "" || c.cfg.SessionIDHeaderName == "" {
+	headerName := c.cfg.SessionIDHeaderName
+	if headerName == "" && isOpenCodeHost(c.cfg.BaseURL) {
+		headerName = openCodeSessionHeader
+	}
+	if sessionID == "" || headerName == "" {
 		return
 	}
-	req.Header.Set(c.cfg.SessionIDHeaderName, sessionID)
+	req.Header.Set(headerName, sessionID)
 }
 
 // chatCompletionURL builds the chat completions endpoint from BaseURL.

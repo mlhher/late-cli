@@ -102,9 +102,10 @@ func headerValuePresent(header http.Header, value string) bool {
 
 func TestSessionHeader_SentWithConfiguredName(t *testing.T) {
 	cases := []struct {
-		name    string
-		baseURL string
-		header  string
+		name         string
+		baseURL      string
+		header       string
+		absentHeader string
 	}{
 		{
 			name:    "litellm",
@@ -115,6 +116,12 @@ func TestSessionHeader_SentWithConfiguredName(t *testing.T) {
 			name:    "opencode",
 			baseURL: "https://opencode.ai/inference/go/openai/v1",
 			header:  "x-opencode-session",
+		},
+		{
+			name:         "opencode configured override",
+			baseURL:      "https://opencode.ai/inference/go/openai/v1",
+			header:       "X-Custom-Session",
+			absentHeader: "x-opencode-session",
 		},
 		{
 			name:    "commandcode",
@@ -137,6 +144,11 @@ func TestSessionHeader_SentWithConfiguredName(t *testing.T) {
 				if v := got.header.Get(tc.header); v != "ses_test123" {
 					t.Errorf("request %d: %s = %q, want %q", i, tc.header, v, "ses_test123")
 				}
+				if tc.absentHeader != "" {
+					if v := got.header.Get(tc.absentHeader); v != "" {
+						t.Errorf("request %d: %s = %q, want no default session header when overridden", i, tc.absentHeader, v)
+					}
+				}
 				if strings.Contains(got.body, "ses_test123") {
 					t.Errorf("request %d: session ID leaked into the JSON body: %s", i, got.body)
 				}
@@ -151,7 +163,11 @@ func TestSessionHeader_SentWithConfiguredName(t *testing.T) {
 func TestSessionHeader_NotSentWithoutConfiguredName(t *testing.T) {
 	for _, baseURL := range []string{
 		"https://api.deepseek.com",
-		"https://opencode.ai/inference/go/openai/v1",
+		"https://api.commandcode.ai/provider/v1",
+		"https://openrouter.ai/api/v1",
+		"https://notopencode.ai/v1",
+		"https://opencode.ai.example.com/v1",
+		"https://example.com/opencode.ai/v1",
 		"http://localhost:9931",
 	} {
 		t.Run(baseURL, func(t *testing.T) {
@@ -171,14 +187,66 @@ func TestSessionHeader_NotSentWithoutConfiguredName(t *testing.T) {
 	}
 }
 
-func TestSessionHeader_OmittedWithoutSessionID(t *testing.T) {
-	const headerName = "x-opencode-session"
-	c, ct := newSessionHeaderClient("https://opencode.ai/inference/go/openai/v1", headerName)
+func TestSessionHeader_OpenCodeDefaultWhenUnconfigured(t *testing.T) {
+	for _, baseURL := range []string{
+		"https://opencode.ai/inference/go/openai/v1",
+		"https://opencode.ai/inference/go/v1",
+		"https://api.opencode.ai/v1",
+		"https://OPENCODE.AI/inference/go/openai/v1",
+	} {
+		t.Run(baseURL, func(t *testing.T) {
+			c, ct := newSessionHeaderClient(baseURL, "")
+			req := defaultRequest()
+			req.SessionID = "ses_test123"
 
-	for i, got := range sendBoth(t, c, ct, defaultRequest()) {
-		key := http.CanonicalHeaderKey(headerName)
-		if _, present := got.header[key]; present {
-			t.Errorf("request %d: %s sent without a session ID: %q", i, headerName, got.header.Get(headerName))
-		}
+			for i, got := range sendBoth(t, c, ct, req) {
+				if v := got.header.Get("x-opencode-session"); v != "ses_test123" {
+					t.Errorf("request %d: x-opencode-session = %q, want %q", i, v, "ses_test123")
+				}
+				if strings.Contains(got.body, "ses_test123") {
+					t.Errorf("request %d: session ID leaked into the JSON body: %s", i, got.body)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionHeader_OmittedWithoutSessionID(t *testing.T) {
+	cases := []struct {
+		name       string
+		baseURL    string
+		headerName string
+	}{
+		{
+			name:       "configured",
+			baseURL:    "https://opencode.ai/inference/go/openai/v1",
+			headerName: "x-opencode-session",
+		},
+		{
+			name:       "configured custom",
+			baseURL:    "https://litellm.example.com/v1",
+			headerName: "x-litellm-session-id",
+		},
+		{
+			name:       "opencode default",
+			baseURL:    "https://opencode.ai/inference/go/openai/v1",
+			headerName: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, ct := newSessionHeaderClient(tc.baseURL, tc.headerName)
+			checkedHeader := tc.headerName
+			if checkedHeader == "" {
+				checkedHeader = "x-opencode-session"
+			}
+
+			for i, got := range sendBoth(t, c, ct, defaultRequest()) {
+				key := http.CanonicalHeaderKey(checkedHeader)
+				if _, present := got.header[key]; present {
+					t.Errorf("request %d: %s sent without a session ID: %q", i, checkedHeader, got.header.Get(checkedHeader))
+				}
+			}
+		})
 	}
 }
