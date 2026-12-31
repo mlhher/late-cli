@@ -61,6 +61,51 @@ func EstimateTokenCountFast(text string) int {
 	return count
 }
 
+// EstimateImageTokens estimates what one image costs the model. The figures are
+// Anthropic's: roughly width*height/750 tokens, clamped to [85, 1600] per image.
+// It is an estimate for the context bar, never a BPE pass: a data URL must not be
+// tokenized.
+func EstimateImageTokens(w, h int) int {
+	if w <= 0 || h <= 0 {
+		return 1000
+	}
+	t := (w * h) / 750
+	if t < 85 {
+		t = 85
+	}
+	if t > 1600 {
+		t = 1600
+	}
+	return t
+}
+
+// imagePartTokens returns the token cost of the image parts of a message.
+// MessageContent.String() skips every non-text part, so without this an image
+// would silently count as zero. Both kinds are counted:
+//
+//   - late_image_ref: the persisted blob ref records the dimensions the image
+//     had when a tool read it, so the cost can be estimated from the area.
+//   - image_url: a user attachment. Its dimensions are not persisted anywhere,
+//     so it gets the fixed unknown-dimensions fallback from
+//     EstimateImageTokens(0, 0) rather than counting as free. Counting it as
+//     free is the bug this prevents: the context bar showed zero growth for
+//     every attached picture, while an identical picture read through
+//     read_file was charged.
+func imagePartTokens(parts []client.ContentPart) int {
+	total := 0
+	for _, p := range parts {
+		switch p.Type {
+		case client.ContentPartImageRef:
+			total += EstimateImageTokens(p.ImageWidth, p.ImageHeight)
+		case client.ContentPartImageURL:
+			// Attachment dimensions are not persisted, so charge the flat
+			// unknown-dimensions fallback instead of treating it as free.
+			total += EstimateImageTokens(0, 0)
+		}
+	}
+	return total
+}
+
 // CalculateHistoryTokensFast calculates token count quickly without blocking on BPE load,
 // ensuring the initial TUI frame renders immediately with a populated token bar.
 func CalculateHistoryTokensFast(history []client.ChatMessage, systemPrompt string, tools []client.ToolDefinition) int {
@@ -73,7 +118,7 @@ func CalculateHistoryTokensFast(history []client.ChatMessage, systemPrompt strin
 		total += 10
 	}
 	for _, msg := range history {
-		total += EstimateTokenCountFast(msg.Content.String()) + EstimateTokenCountFast(msg.ReasoningContent) + 4
+		total += EstimateTokenCountFast(msg.Content.String()) + EstimateTokenCountFast(msg.ReasoningContent) + 4 + imagePartTokens(msg.Content.Parts)
 	}
 	return total
 }
@@ -96,6 +141,7 @@ func EstimateToolDefinitionTokens(tools []client.ToolDefinition) int {
 // EstimateMessageTokens estimates tokens for a full chat message including tool calls and role overhead.
 func EstimateMessageTokens(msg client.ChatMessage) int {
 	tokens := EstimateTokenCount(msg.Content.String()) + EstimateTokenCount(msg.ReasoningContent)
+	tokens += imagePartTokens(msg.Content.Parts)
 	for _, tc := range msg.ToolCalls {
 		tokens += EstimateTokenCount(tc.Function.Name) + EstimateTokenCount(tc.Function.Arguments)
 	}

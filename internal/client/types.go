@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -116,6 +117,10 @@ type ContentPartType string
 const (
 	ContentPartText     ContentPartType = "text"
 	ContentPartImageURL ContentPartType = "image_url"
+	// ContentPartImageRef is a history-only reference to a blob in the session's
+	// images directory. It never appears in a request body: ResolveImageRefs
+	// strips it and hoists a real image_url part into an injected user message.
+	ContentPartImageRef ContentPartType = "late_image_ref"
 )
 
 type ContentPart struct {
@@ -123,6 +128,28 @@ type ContentPart struct {
 	Text         string          `json:"text,omitempty"`
 	ImageURL     *ImageURL       `json:"image_url,omitempty"`
 	IsAttachment bool            `json:"-"` // Purely for UI filtering
+	// Persisted ref to a blob in the session's images directory. History-only
+	// metadata: the resolver removes the late_image_ref part carrying it from
+	// the request copy and rebuilds the message (see ResolveImageRefs).
+	ImageRef    string `json:"late_ref,omitempty"`  // blob name "<sha256>.<ext>"
+	ImageName   string `json:"late_name,omitempty"` // caption label, e.g. "photo.jpg"
+	ImageWidth  int    `json:"late_w,omitempty"`    // dims as delivered to the model
+	ImageHeight int    `json:"late_h,omitempty"`
+}
+
+// ImageLabel is the human- and model-facing label of an image part: the display
+// name (falling back to the blob name) plus the delivered dimensions when they
+// are known. Both the request-time caption and the TUI transcript label use it,
+// so the two cannot drift apart.
+func (p ContentPart) ImageLabel() string {
+	name := p.ImageName
+	if name == "" {
+		name = p.ImageRef
+	}
+	if p.ImageWidth > 0 && p.ImageHeight > 0 {
+		return name + fmt.Sprintf(" (%dx%d)", p.ImageWidth, p.ImageHeight)
+	}
+	return name
 }
 
 type ImageURL struct {
