@@ -1,7 +1,10 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"late/internal/common"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -292,5 +295,234 @@ func TestMCPServerEqual_Headers(t *testing.T) {
 	b.Headers["Authorization"] = "Bearer a"
 	if !mcpServerEqual(a, b) {
 		t.Fatal("expected servers with identical headers to be equal")
+	}
+}
+
+// newImageToolHarness spins up a stateless streamable-HTTP MCP server exposing
+// a single "shot" tool whose result is produced by resultFn, connects a fresh
+// Client to it, and returns the registered *ToolAdapter. The httptest server
+// and the MCP session are torn down via t.Cleanup, so each calling test stays
+// hermetic.
+func newImageToolHarness(t *testing.T, resultFn func() (*sdkmcp.CallToolResult, error)) *ToolAdapter {
+	t.Helper()
+
+	type input struct {
+		Q string `json:"q"`
+	}
+	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "remote", Version: "1"}, nil)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "shot", Description: "Take a screenshot"}, func(_ context.Context, _ *sdkmcp.CallToolRequest, _ input) (*sdkmcp.CallToolResult, any, error) {
+		res, err := resultFn()
+		if err != nil {
+			return nil, nil, err
+		}
+		return res, nil, nil
+	})
+	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return srv }, &sdkmcp.StreamableHTTPOptions{Stateless: true})
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+
+	c := NewClient()
+	t.Cleanup(func() { _ = c.Close() })
+
+	cfg := &MCPConfig{McpServers: map[string]MCPServer{
+		"remote": {
+			URL:           ts.URL,
+			TransportType: "streamable-http",
+		},
+	}}
+	if err := c.ConnectFromConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("ConnectFromConfig failed: %v", err)
+	}
+	tool := c.GetTool("remote__shot")
+	if tool == nil {
+		t.Fatalf("expected tool remote__shot, got %v", c.GetTools())
+	}
+	adapter, ok := tool.(*ToolAdapter)
+	if !ok {
+		t.Fatalf("expected *ToolAdapter, got %T", tool)
+	}
+	return adapter
+}
+
+// TestToolAdapter_ImageContentBecomesImageRef verifies that an MCP
+// ImageContent block is lifted out of the text channel into a
+// common.ImageRef carrying the raw (already base64-decoded) bytes, and that no
+// "[Image: <mime>]" text stub is left behind.
+func TestToolAdapter_ImageContentBecomesImageRef(t *testing.T) {
+	raw := []byte{0x89, 'P', 'N', 'G', 0x00, 0x01}
+
+	adapter := newImageToolHarness(t, func() (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{
+			&sdkmcp.TextContent{Text: "shot taken"},
+			&sdkmcp.ImageContent{MIMEType: "image/png", Data: raw},
+		}}, nil
+	})
+
+	out, err := adapter.ExecuteWithImages(context.Background(), []byte(`{"q":"go"}`))
+	if err != nil {
+		t.Fatalf("ExecuteWithImages failed: %v", err)
+	}
+
+	if out.Text != "shot taken" {
+		t.Errorf("out.Text = %q, want %q", out.Text, "shot taken")
+	}
+	if strings.Contains(out.Text, "[Image:") {
+		t.Errorf("out.Text = %q, must not contain an [Image: ...] stub", out.Text)
+	}
+	if len(out.Images) != 1 {
+		t.Fatalf("len(out.Images) = %d, want 1", len(out.Images))
+	}
+	if !bytes.Equal(out.Images[0].Data, raw) {
+		t.Errorf("out.Images[0].Data = % x, want raw bytes % x (not base64 text)", out.Images[0].Data, raw)
+	}
+	if out.Images[0].Mime != "image/png" {
+		t.Errorf("out.Images[0].Mime = %q, want %q", out.Images[0].Mime, "image/png")
+	}
+}
+
+// TestToolAdapter_OversizedImageIsSkipped verifies that an image larger than
+// common.MaxImageBytes is dropped from the image channel and reported in the
+// text channel instead.
+func TestToolAdapter_OversizedImageIsSkipped(t *testing.T) {
+	big := make([]byte, common.MaxImageBytes+1)
+
+	adapter := newImageToolHarness(t, func() (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{
+			&sdkmcp.ImageContent{MIMEType: "image/png", Data: big},
+		}}, nil
+	})
+
+	out, err := adapter.ExecuteWithImages(context.Background(), []byte(`{"q":"go"}`))
+	if err != nil {
+		t.Fatalf("ExecuteWithImages failed: %v", err)
+	}
+
+	if len(out.Images) != 0 {
+		t.Fatalf("len(out.Images) = %d, want 0 for an oversized image", len(out.Images))
+	}
+	// Refusals use the session layer's vocabulary: [image not attached: <label>: <reason>].
+	// The label is numbered by the accepted count, so the refused image is "tool (1)".
+	want := fmt.Sprintf("[image not attached: %s (1): %d bytes exceeds the %d byte limit]", adapter.Name(), len(big), common.MaxImageBytes)
+	if !strings.Contains(out.Text, want) {
+		t.Errorf("out.Text = %q, want it to contain %q", out.Text, want)
+	}
+	if n := strings.Count(out.Text, "[image not attached"); n != 1 {
+		t.Errorf("refusal note appears %d times in out.Text, want exactly 1: %q", n, out.Text)
+	}
+}
+
+// TestToolAdapter_SkippedImageDoesNotBurnOrdinal verifies that labels are
+// numbered by the ACCEPTED count: a refused image is not retained, so the
+// next valid image is "tool (1)" rather than "tool (2)" with no "(1)" ever
+// having existed.
+func TestToolAdapter_SkippedImageDoesNotBurnOrdinal(t *testing.T) {
+	big := make([]byte, common.MaxImageBytes+1)
+	small := []byte{0x89, 'P', 'N', 'G', 0x07}
+
+	adapter := newImageToolHarness(t, func() (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{
+			&sdkmcp.ImageContent{MIMEType: "image/png", Data: big},
+			&sdkmcp.ImageContent{MIMEType: "image/png", Data: small},
+		}}, nil
+	})
+
+	out, err := adapter.ExecuteWithImages(context.Background(), []byte(`{"q":"go"}`))
+	if err != nil {
+		t.Fatalf("ExecuteWithImages failed: %v", err)
+	}
+
+	if len(out.Images) != 1 {
+		t.Fatalf("len(out.Images) = %d, want 1 (only the oversized image is refused)", len(out.Images))
+	}
+	if want := adapter.Name() + " (1)"; out.Images[0].Name != want {
+		t.Errorf("out.Images[0].Name = %q, want %q (a refused image must not burn an ordinal)", out.Images[0].Name, want)
+	}
+	want := fmt.Sprintf("[image not attached: %s (1): ", adapter.Name())
+	if !strings.Contains(out.Text, want) {
+		t.Errorf("out.Text = %q, want it to contain %q", out.Text, want)
+	}
+}
+
+// TestToolAdapter_ImagesCappedPerResult verifies that a single result
+// returning more than common.MaxImagesPerSession images is capped at that
+// many, that the retained refs are numbered 1..N in arrival order, and that
+// the drops are reported in a single note in the text channel.
+func TestToolAdapter_ImagesCappedPerResult(t *testing.T) {
+	const total = common.MaxImagesPerSession + 2
+
+	adapter := newImageToolHarness(t, func() (*sdkmcp.CallToolResult, error) {
+		content := make([]sdkmcp.Content, 0, total)
+		for i := 0; i < total; i++ {
+			// Distinct tiny payloads so a duplicate-append bug is visible.
+			content = append(content, &sdkmcp.ImageContent{
+				MIMEType: "image/png",
+				Data:     []byte{0x89, 'P', 'N', 'G', byte(i)},
+			})
+		}
+		return &sdkmcp.CallToolResult{Content: content}, nil
+	})
+
+	out, err := adapter.ExecuteWithImages(context.Background(), []byte(`{"q":"go"}`))
+	if err != nil {
+		t.Fatalf("ExecuteWithImages failed: %v", err)
+	}
+
+	if len(out.Images) != common.MaxImagesPerSession {
+		t.Fatalf("len(out.Images) = %d, want %d", len(out.Images), common.MaxImagesPerSession)
+	}
+	want := fmt.Sprintf("[image not attached: %d image(s) dropped: a single result can carry at most %d images]",
+		total-common.MaxImagesPerSession, common.MaxImagesPerSession)
+	if !strings.Contains(out.Text, want) {
+		t.Errorf("out.Text = %q, want it to contain %q", out.Text, want)
+	}
+	// One note per result, not one per dropped image.
+	if n := strings.Count(out.Text, "[image not attached"); n != 1 {
+		t.Errorf("dropped-count note appears %d times in out.Text, want exactly 1: %q", n, out.Text)
+	}
+	for i, img := range out.Images {
+		if wantName := fmt.Sprintf("%s (%d)", adapter.Name(), i+1); img.Name != wantName {
+			t.Errorf("out.Images[%d].Name = %q, want %q", i, img.Name, wantName)
+		}
+		if got := img.Data[len(img.Data)-1]; got != byte(i) {
+			t.Errorf("out.Images[%d] payload tail = %d, want %d", i, got, byte(i))
+		}
+	}
+}
+
+// TestToolAdapter_MultipleImagesNumberedInOrder verifies that several image
+// blocks in one result are numbered sequentially in the order they arrive.
+func TestToolAdapter_MultipleImagesNumberedInOrder(t *testing.T) {
+	first := []byte{0x89, 'P', 'N', 'G', 0x01}
+	second := []byte{0xFF, 0xD8, 0xFF, 0x02}
+
+	adapter := newImageToolHarness(t, func() (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{
+			&sdkmcp.ImageContent{MIMEType: "image/png", Data: first},
+			&sdkmcp.ImageContent{MIMEType: "image/jpeg", Data: second},
+		}}, nil
+	})
+
+	out, err := adapter.ExecuteWithImages(context.Background(), []byte(`{"q":"go"}`))
+	if err != nil {
+		t.Fatalf("ExecuteWithImages failed: %v", err)
+	}
+
+	if len(out.Images) != 2 {
+		t.Fatalf("len(out.Images) = %d, want 2", len(out.Images))
+	}
+	if want := adapter.Name() + " (1)"; out.Images[0].Name != want {
+		t.Errorf("out.Images[0].Name = %q, want %q", out.Images[0].Name, want)
+	}
+	if want := adapter.Name() + " (2)"; out.Images[1].Name != want {
+		t.Errorf("out.Images[1].Name = %q, want %q", out.Images[1].Name, want)
+	}
+	if !bytes.Equal(out.Images[0].Data, first) {
+		t.Errorf("out.Images[0].Data = % x, want % x", out.Images[0].Data, first)
+	}
+	if !bytes.Equal(out.Images[1].Data, second) {
+		t.Errorf("out.Images[1].Data = % x, want % x", out.Images[1].Data, second)
+	}
+	if out.Images[0].Mime != "image/png" || out.Images[1].Mime != "image/jpeg" {
+		t.Errorf("mimes = %q, %q, want %q, %q", out.Images[0].Mime, out.Images[1].Mime, "image/png", "image/jpeg")
 	}
 }

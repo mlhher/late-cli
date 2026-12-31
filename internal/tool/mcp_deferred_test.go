@@ -166,3 +166,110 @@ func TestUnwrapAndRewrapMCPCall(t *testing.T) {
 		t.Fatalf("unwrap non-mcp_call = (%q, %s, %v)", name, inner, wrapped)
 	}
 }
+
+// callImgTestImageTool is a deferred MCP tool that also implements
+// common.ImageTool, like Playwright's screenshot tool.
+type callImgTestImageTool struct {
+	stubMCPTool
+	img common.ImageRef
+}
+
+func (s *callImgTestImageTool) ExecuteWithImages(_ context.Context, args json.RawMessage) (common.ToolOutput, error) {
+	s.got = string(args)
+	return common.ToolOutput{Text: s.out, Images: []common.ImageRef{s.img}}, nil
+}
+
+func callImgTestShot() *callImgTestImageTool {
+	return &callImgTestImageTool{
+		stubMCPTool: stubMCPTool{
+			server: "playwright",
+			bare:   "browser_take_screenshot",
+			desc:   "Take a screenshot of the page",
+			out:    "shot",
+		},
+		img: common.ImageRef{
+			Name: "shot.png",
+			Data: []byte{1, 2, 3},
+			Mime: "image/png",
+		},
+	}
+}
+
+func TestMCPCallTool_KeepsImages(t *testing.T) {
+	target := callImgTestShot()
+	call := NewMCPCallTool([]common.Tool{target})
+	ctx := context.Background()
+
+	args := json.RawMessage(`{"name":"playwright__browser_take_screenshot","arguments":{}}`)
+	out, err := call.ExecuteWithImages(ctx, args)
+	if err != nil {
+		t.Fatalf("ExecuteWithImages failed: %v", err)
+	}
+	if out.Text != "shot" {
+		t.Fatalf("Text = %q, want shot", out.Text)
+	}
+	if len(out.Images) != 1 {
+		t.Fatalf("Images = %d, want 1 (deferred tool dropped its image)", len(out.Images))
+	}
+	img := out.Images[0]
+	if img.Name != "shot.png" || img.Mime != "image/png" {
+		t.Fatalf("unexpected image ref: %+v", img)
+	}
+	if string(img.Data) != string([]byte{1, 2, 3}) {
+		t.Fatalf("image data = %v, want [1 2 3]", img.Data)
+	}
+	if target.got != `{}` {
+		t.Fatalf("inner args = %q, want {}", target.got)
+	}
+
+	// Calling by the bare name reaches the same deferred tool. The name
+	// resolution itself is covered by TestMCPSearchAndCallTools and
+	// TestUnwrapAndRewrapMCPCall, so only the image passthrough is re-checked.
+	bareArgs := json.RawMessage(`{"name":"browser_take_screenshot","arguments":{}}`)
+	bareOut, err := call.ExecuteWithImages(ctx, bareArgs)
+	if err != nil {
+		t.Fatalf("ExecuteWithImages (bare) failed: %v", err)
+	}
+	if len(bareOut.Images) != 1 || bareOut.Text != "shot" {
+		t.Fatalf("bare call output = %+v, want shot + one image", bareOut)
+	}
+
+	// Execute is a one-line delegation to ExecuteWithImages; keep it exercised.
+	if text, err := call.Execute(ctx, args); err != nil || text != "shot" {
+		t.Fatalf("Execute = (%q, %v), want (\"shot\", nil)", text, err)
+	}
+}
+
+func TestMCPCallTool_NonImageToolUnaffected(t *testing.T) {
+	target := &stubMCPTool{server: "grafana", bare: "query_prometheus", desc: "Run PromQL query", out: "ok:42"}
+	call := NewMCPCallTool([]common.Tool{target})
+	ctx := context.Background()
+	args := json.RawMessage(`{"name":"grafana__query_prometheus","arguments":{"q":"up"}}`)
+
+	out, err := call.ExecuteWithImages(ctx, args)
+	if err != nil {
+		t.Fatalf("ExecuteWithImages failed: %v", err)
+	}
+	if out.Text != "ok:42" || len(out.Images) != 0 {
+		t.Fatalf("output = %+v, want text ok:42 and no images", out)
+	}
+}
+
+func TestMCPCallTool_ArgErrors(t *testing.T) {
+	call := NewMCPCallTool([]common.Tool{callImgTestShot()})
+	ctx := context.Background()
+
+	cases := []struct {
+		label string
+		args  json.RawMessage
+		want  string
+	}{
+		{label: "missing name", args: json.RawMessage(`{}`), want: "name is required"},
+		{label: "unknown name", args: json.RawMessage(`{"name":"playwright__nope","arguments":{}}`), want: "mcp_search"},
+	}
+	for _, tc := range cases {
+		if _, err := call.ExecuteWithImages(ctx, tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: ExecuteWithImages err = %v, want error containing %q", tc.label, err, tc.want)
+		}
+	}
+}

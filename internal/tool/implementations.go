@@ -5,9 +5,17 @@ import (
 	"context"
 	"encoding/json" // used for hash generation
 	"fmt"
+	"image"
+	// The image decoders are registered here, not inherited: image.DecodeConfig
+	// only knows the formats whose decoder package is linked in, and read_file
+	// must recognise an image in a build that never touches the session store.
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -19,6 +27,11 @@ import (
 // ReadFileTool reads content from a file.
 type ReadFileTool struct {
 	LastReads map[string]ReadState
+	// caps reports what the model this tool is offered to can accept. Vision
+	// gates only the Description() sentence; the image branch in
+	// ExecuteWithImages is unconditional (the capability gate lives in the
+	// executor chokepoint).
+	caps common.Capabilities
 }
 
 type ReadState struct {
@@ -28,14 +41,29 @@ type ReadState struct {
 }
 
 func NewReadFileTool() *ReadFileTool {
+	return NewReadFileToolWithCaps(common.Capabilities{})
+}
+
+// NewReadFileToolWithCaps builds a read_file tool that advertises what the
+// model it will serve can accept — image support when caps reports vision. A
+// zero-value caps means "no capabilities". The description is the only thing
+// gated: the image branch itself is not.
+func NewReadFileToolWithCaps(caps common.Capabilities) *ReadFileTool {
 	return &ReadFileTool{
 		LastReads: make(map[string]ReadState),
+		caps:      caps,
 	}
 }
 
+func (t *ReadFileTool) hasVision() bool { return t.caps.HasVision() }
+
 func (t *ReadFileTool) Name() string { return "read_file" }
 func (t *ReadFileTool) Description() string {
-	return "Read the content of a file. Output lines use '<line_number>|<content>' with no extra space after '|'; everything after '|' is exact file content."
+	desc := "Read the content of a file. Output lines use '<line_number>|<content>' with no extra space after '|'; everything after '|' is exact file content."
+	if t.hasVision() {
+		desc += fmt.Sprintf(" Image files are returned as an image; a session can attach up to %d images.", common.MaxImagesPerSession)
+	}
+	return desc
 }
 func (t *ReadFileTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
@@ -49,18 +77,23 @@ func (t *ReadFileTool) Parameters() json.RawMessage {
 	}`)
 }
 func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	out, err := t.ExecuteWithImages(ctx, args)
+	return out.Text, err
+}
+
+func (t *ReadFileTool) ExecuteWithImages(ctx context.Context, args json.RawMessage) (common.ToolOutput, error) {
 	var params struct {
 		Path      string `json:"path"`
 		StartLine int    `json:"start_line"`
 		EndLine   int    `json:"end_line"`
 	}
 	if err := json.Unmarshal(args, &params); err != nil {
-		return "", err
+		return common.ToolOutput{}, err
 	}
 
 	data, err := os.ReadFile(params.Path)
 	if err != nil {
-		return "", err
+		return common.ToolOutput{}, err
 	}
 
 	// UTF-16 must be decoded before the binary check: UTF-16 text contains NUL
@@ -69,10 +102,34 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	var text string
 	if decoded, ok := decodeUTF16(data); ok {
 		text = decoded
-	} else if IsBinary(data) || bytes.HasPrefix(data, []byte("%PDF-")) {
-		mime := http.DetectContentType(data[:min(512, len(data))])
-		return fmt.Sprintf("binary file: %s (%s, %d bytes) — not shown as text", params.Path, mime, len(data)), nil
 	} else {
+		mime := http.DetectContentType(data[:min(512, len(data))])
+
+		// The image branch sits before the binary check because a JPEG contains
+		// NUL bytes, so IsBinary would otherwise win. The tool already holds the
+		// bytes in data, so handing them over avoids a second read and any TOCTOU
+		// between the reported dimensions and the stored blob.
+		if strings.HasPrefix(mime, "image/") {
+			if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+				return common.ToolOutput{
+					Text: fmt.Sprintf("Image file: %s (%s, %dx%d)", params.Path, mime, cfg.Width, cfg.Height),
+					Images: []common.ImageRef{{
+						Name: filepath.Base(params.Path),
+						Data: data, Mime: mime,
+					}},
+				}, nil
+			}
+			// Not decodable (a CSV starting "BM" sniffs as image/bmp, a stub JPEG sniffs
+			// as image/jpeg): fall through to the text/binary decision below.
+			// http.DetectContentType is never the text/binary predicate.
+		}
+
+		if IsBinary(data) || bytes.HasPrefix(data, []byte("%PDF-")) {
+			if strings.HasPrefix(mime, "image/") && !common.IsSupportedImageMime(mime) {
+				return common.ToolOutput{Text: fmt.Sprintf("image file: %s (%s) — this image format is not supported; convert it to PNG, JPEG or GIF.", params.Path, mime)}, nil
+			}
+			return common.ToolOutput{Text: fmt.Sprintf("binary file: %s (%s, %d bytes) — not shown as text", params.Path, mime, len(data))}, nil
+		}
 		text = string(data)
 	}
 
@@ -108,7 +165,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		end = totalLines
 	}
 	if start > end {
-		return fmt.Sprintf("Invalid range: start_line %d > end_line %d (total: %d)", start, end, totalLines), nil
+		return common.ToolOutput{Text: fmt.Sprintf("Invalid range: start_line %d > end_line %d (total: %d)", start, end, totalLines)}, nil
 	}
 
 	result := fileLines[start-1 : end]
@@ -123,7 +180,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		sb.WriteString(lineStr)
 	}
 
-	return sb.String(), nil
+	return common.ToolOutput{Text: sb.String()}, nil
 }
 func (t *ReadFileTool) RequiresConfirmation(args json.RawMessage) bool { return false }
 

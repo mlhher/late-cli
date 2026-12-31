@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 
+	"late/internal/common"
 	"late/internal/mcp"
 )
 
@@ -93,6 +95,30 @@ func main() {
 	}
 
 	fmt.Printf("Executing tool '%s' with args: %s\n", *toolName, *toolArgs)
+
+	// Tools that can return images (MCP ImageContent) expose them out of band
+	// through common.ImageTool; Execute only carries the text channel, which is
+	// empty for a screenshot-only result.
+	if it, ok := tool.(common.ImageTool); ok {
+		out, err := it.ExecuteWithImages(ctx, arguments)
+		if err != nil {
+			fmt.Printf("Error executing tool: %v\n", err)
+			os.Exit(1)
+		}
+
+		fmt.Println("\nResult:")
+		fmt.Println(out.Text)
+		for i, img := range out.Images {
+			// One placeholder line per image — never the bytes.
+			mime := img.Mime
+			if mime == "" {
+				mime = http.DetectContentType(img.Data)
+			}
+			fmt.Printf("[image %d: %s, %s, %d bytes]\n", i+1, img.Name, mime, len(img.Data))
+		}
+		return
+	}
+
 	result, err := tool.Execute(ctx, arguments)
 	if err != nil {
 		fmt.Printf("Error executing tool: %v\n", err)

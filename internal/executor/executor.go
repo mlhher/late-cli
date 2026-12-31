@@ -106,11 +106,24 @@ func (a *StreamAccumulator) Reset() {
 // It uses the provided middlewares to wrap the base tool execution.
 // Results are added to the session history.
 func ExecuteToolCalls(ctx context.Context, sess *session.Session, toolCalls []client.ToolCall, middlewares []common.ToolMiddleware) error {
+	// pendingImages carries the images the call currently running returned out of
+	// band. Tool calls execute strictly sequentially, so one variable is exact; a
+	// map keyed by tool-call ID would lose images when an ID is empty or repeats.
+	var pendingImages []common.ImageRef
+
 	// Base execution logic
 	baseRunner := func(ctx context.Context, tc client.ToolCall) (string, error) {
 		t := sess.Registry.Get(tc.Function.Name)
 		if t == nil {
 			return fmt.Sprintf("Error: tool '%s' not found", tc.Function.Name), nil
+		}
+		if it, ok := t.(common.ImageTool); ok {
+			out, err := it.ExecuteWithImages(ctx, json.RawMessage(tc.Function.Arguments))
+			if err != nil {
+				return "", err
+			}
+			pendingImages = out.Images
+			return out.Text, nil
 		}
 		return sess.ExecuteTool(ctx, tc)
 	}
@@ -122,6 +135,11 @@ func ExecuteToolCalls(ctx context.Context, sess *session.Session, toolCalls []cl
 	}
 
 	for _, tc := range toolCalls {
+		// Images belong to the call that produced them: reset before every
+		// call, including the fail-closed bash path below which never runs
+		// the runner.
+		pendingImages = nil
+
 		// Fail-closed: if no confirmation middleware is provided, do not
 		// execute shell commands (they must be explicitly approved by a
 		// middleware such as the TUI confirm middleware).
@@ -141,7 +159,17 @@ func ExecuteToolCalls(ctx context.Context, sess *session.Session, toolCalls []cl
 		if err != nil {
 			result = fmt.Sprintf("Error executing tool %s: %v", tc.Function.Name, err)
 		}
-		if err := sess.AddToolResultMessage(tc.ID, result); err != nil {
+		// The tool text plus any refusal notes become the message content; the
+		// accepted images are stored and referenced in that same message (blobs
+		// written before the refs land in history).
+		text, accepted := sess.AttachToolImages(result, pendingImages)
+		if len(accepted) == 0 {
+			if err := sess.AddToolResultMessage(tc.ID, text); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := sess.AppendToolResultWithImages(tc.ID, text, accepted); err != nil {
 			return err
 		}
 	}
@@ -150,14 +178,24 @@ func ExecuteToolCalls(ctx context.Context, sess *session.Session, toolCalls []cl
 
 // --- Tool Registration ---
 
-// RegisterTools registers the common tool set and available skills on a session's registry.
+// RegisterTools registers the common tool set and available skills on a
+// session's registry with no capabilities probed: every tool describes itself
+// as if the model had none.
 func RegisterTools(reg *tool.Registry, enabledTools map[string]bool, role ...string) {
-	RegisterBuiltinTools(reg, enabledTools, role...)
+	RegisterToolsWithCaps(reg, enabledTools, common.Capabilities{}, role...)
+}
+
+// RegisterToolsWithCaps is RegisterTools for a session whose model capabilities
+// are known. caps is read when a tool is asked to describe itself, not here, so
+// a client swap is honoured.
+func RegisterToolsWithCaps(reg *tool.Registry, enabledTools map[string]bool, caps common.Capabilities, role ...string) {
+	RegisterBuiltinTools(reg, enabledTools, caps, role...)
 	RegisterSkillTools(reg)
 }
 
-// RegisterBuiltinTools registers the enabled built-in tools on reg.
-func RegisterBuiltinTools(reg *tool.Registry, enabledTools map[string]bool, role ...string) {
+// RegisterBuiltinTools registers the enabled built-in tools on reg, telling each
+// one what the model it will serve can accept.
+func RegisterBuiltinTools(reg *tool.Registry, enabledTools map[string]bool, caps common.Capabilities, role ...string) {
 	if enabledTools == nil {
 		enabledTools = make(map[string]bool)
 	}
@@ -168,7 +206,7 @@ func RegisterBuiltinTools(reg *tool.Registry, enabledTools map[string]bool, role
 	}
 
 	if enabledTools["read_file"] {
-		reg.Register(tool.NewReadFileTool())
+		reg.Register(tool.NewReadFileToolWithCaps(caps))
 	}
 	if enabledTools["search_content"] || enabledTools["search_tool"] {
 		reg.Register(&tool.SearchContentTool{})

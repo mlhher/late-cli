@@ -118,11 +118,27 @@ func (t *ToolAdapter) Parameters() json.RawMessage {
 	return json.RawMessage(paramsJSON)
 }
 
-// Execute executes the MCP tool.
+// Execute executes the MCP tool, returning only its text output. Images the
+// server returned are dropped here; callers that can show them to the model
+// should use ExecuteWithImages.
 func (t *ToolAdapter) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	out, err := t.ExecuteWithImages(ctx, args)
+	return out.Text, err
+}
+
+// ExecuteWithImages executes the MCP tool. Text content is assembled into a
+// single string (truncated to the built-in tool limit); image content is
+// collected out of band as common.ImageRef values carrying the base64-decoded
+// bytes the SDK already produced, so they reach the model as real images
+// instead of a text stub. A single result retains at most
+// common.MaxImagesPerSession refs: the per-result cap bounds how many refs
+// this adapter hands downstream, not how much memory the call used — the SDK
+// has already decoded every block into c.Data by the time this runs. Images
+// past the cap are reported in one text note counting the drops.
+func (t *ToolAdapter) ExecuteWithImages(ctx context.Context, args json.RawMessage) (common.ToolOutput, error) {
 	var params map[string]any
 	if err := json.Unmarshal(args, &params); err != nil {
-		return "", err
+		return common.ToolOutput{}, err
 	}
 
 	result, err := t.session.CallTool(ctx, &mcp.CallToolParams{
@@ -130,17 +146,43 @@ func (t *ToolAdapter) Execute(ctx context.Context, args json.RawMessage) (string
 		Arguments: params,
 	})
 	if err != nil {
-		return "", err
+		return common.ToolOutput{}, err
 	}
 
-	// Convert result to string
+	// Convert result to string, collecting images alongside it.
 	var sb strings.Builder
+	var images []common.ImageRef
+	dropped := 0
 	for _, content := range result.Content {
 		switch c := content.(type) {
 		case *mcp.TextContent:
 			sb.WriteString(c.Text)
 		case *mcp.ImageContent:
-			sb.WriteString(fmt.Sprintf("[Image: %s]", c.MIMEType))
+			// c.Data is already base64-decoded by the SDK; use it as-is.
+			// MIME filtering is deliberately left to PrepareImage, whose
+			// refusal note names the unsupported format.
+			//
+			// The label is numbered by the accepted count, so a refused image
+			// does not burn an ordinal (an oversized first image must not
+			// leave a gap: "tool (2)" with no "(1)").
+			label := fmt.Sprintf("%s (%d)", t.Name(), len(images)+1)
+			if len(c.Data) > common.MaxImageBytes {
+				sb.WriteString(fmt.Sprintf("[image not attached: %s: %d bytes exceeds the %d byte limit]", label, len(c.Data), common.MaxImageBytes))
+				continue
+			}
+			// Per-result cap: retain at most MaxImagesPerSession refs from
+			// one result. This bounds how many refs are handed downstream,
+			// not memory: the SDK has already decoded every image block by
+			// the time we get here.
+			if len(images) >= common.MaxImagesPerSession {
+				dropped++
+				continue
+			}
+			images = append(images, common.ImageRef{
+				Name: label,
+				Data: c.Data,
+				Mime: c.MIMEType,
+			})
 		case *mcp.AudioContent:
 			sb.WriteString(fmt.Sprintf("[Audio: %s]", c.MIMEType))
 		case *mcp.ResourceLink:
@@ -152,18 +194,26 @@ func (t *ToolAdapter) Execute(ctx context.Context, args json.RawMessage) (string
 		}
 	}
 
+	if dropped > 0 {
+		if sb.Len() > 0 {
+			sb.WriteString("\n")
+		}
+		sb.WriteString(fmt.Sprintf("[image not attached: %d image(s) dropped: a single result can carry at most %d images]", dropped, common.MaxImagesPerSession))
+	}
+
 	output := sb.String()
 
 	// Truncate to 32,768 Unicode characters — matching the built-in tool limit
 	// (maxReadFileChars / maxBashOutputChars in internal/tool/implementations.go).
 	// Slicing by rune rather than byte prevents splitting multi-byte UTF-8 sequences.
+	// This applies to the text channel only; images have already left it.
 	const maxChars = 32768
 	runes := []rune(output)
 	if len(runes) > maxChars {
 		output = string(runes[:maxChars]) + "\n\n[... truncated, output exceeded limit ...]"
 	}
 
-	return output, nil
+	return common.ToolOutput{Text: output, Images: images}, nil
 }
 
 // RequiresConfirmation always returns true for MCP tools.

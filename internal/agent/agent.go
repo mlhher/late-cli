@@ -169,13 +169,27 @@ func NewSubagentOrchestratorWithRegistry(
 	directMCP, deferredMCP, deferredPrompt := tool.PartitionMCPTools(allowedMCP)
 
 	sess := session.NewSubagentSession(c, subagentHistoryPath, []client.ChatMessage{}, systemPrompt)
+	// A subagent session whose history is not persisted (the default,
+	// --save-subagent-histories off) has no history path, so its images directory
+	// cannot be derived from one and is pinned here instead. It lives under the
+	// parent session's folder, so session.RemoveSessionFolder removes it together
+	// with the rest of the parent. Best-effort: an unresolvable directory leaves
+	// the subagent without image storage, which the executor reports as a note.
+	if subagentHistoryPath == "" && parentSessionID != "" {
+		if dir, err := session.SubagentImageDir(parentSessionID, id); err == nil {
+			sess.SetImageDir(dir)
+		}
+	}
 	sess.SetDeferredMCPPrompt(deferredPrompt)
 
 	role := spec.Name
 	if role == "" {
 		role = agentType
 	}
-	executor.RegisterBuiltinTools(sess.Registry, subagentBuiltins, formatRoleName(role))
+	// Subagents inherit read_file, so they must advertise image reading too when
+	// their own client reports vision. The SupportsVision method value reads the
+	// client at call time, so a swapped subagent client is honoured.
+	executor.RegisterBuiltinTools(sess.Registry, subagentBuiltins, common.Capabilities{Vision: sess.SupportsVision}, formatRoleName(role))
 
 	// Register skills only when permitted by the subagent spec and not globally disabled
 	allowActivate := spec.AllowsTool("activate_skill", "skill")
