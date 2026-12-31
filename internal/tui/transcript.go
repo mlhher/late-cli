@@ -133,6 +133,25 @@ func toolResultsAfter(history []client.ChatMessage, i int) map[string]string {
 	return results
 }
 
+// imageRefsAfter collects the late_image_ref parts of the tool results that
+// follow history[i], in tool-call order. Refs live on the role:"tool" messages,
+// which the transcript does not render, so the label belongs to the assistant
+// turn that produced them.
+func imageRefsAfter(history []client.ChatMessage, i int) []client.ContentPart {
+	var refs []client.ContentPart
+	for _, h := range history[i+1:] {
+		if h.Role != "tool" {
+			break
+		}
+		for _, part := range h.Content.Parts {
+			if part.Type == client.ContentPartImageRef {
+				refs = append(refs, part)
+			}
+		}
+	}
+	return refs
+}
+
 // toolDetail returns the rows shown under an expanded tool call.
 func (m *Model) toolDetail(tc client.ToolCall, result string, width int) []string {
 	if tc.Function.Name != "spawn_subagent" && tc.Function.Name != "spawn_subagents" && tc.Function.Name != "batch_spawn_subagents" {
@@ -478,6 +497,15 @@ func (m *Model) renderTranscriptCmd() tea.Cmd {
 				names[j] = filepath.Base(f)
 			}
 			entry.labels = append(entry.labels, transcriptLabel{rendered: attachmentStyle.Render("  ↳ attached: " + strings.Join(names, ", "))})
+		}
+		if refs := imageRefsAfter(history, i); len(refs) > 0 {
+			names := make([]string, 0, len(refs))
+			for _, r := range refs {
+				names = append(names, r.ImageLabel())
+			}
+			entry.labels = append(entry.labels, transcriptLabel{
+				rendered: attachmentStyle.Render("  ↳ image: " + strings.Join(names, ", ")),
+			})
 		}
 		entries = append(entries, entry)
 	}

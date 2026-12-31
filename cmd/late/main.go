@@ -1555,7 +1555,10 @@ func handleSessionCommand(args []string) sessionCommandResult {
 			fmt.Println("Usage: late session delete <id>")
 			os.Exit(1)
 		}
-		handleSessionDelete(commandArgs[0])
+		if err := handleSessionDelete(commandArgs[0]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 		return sessionCommandResult{ShouldExit: true}
 	default:
 		fmt.Printf("Unknown session command: %s\n", args[0])
@@ -1605,47 +1608,57 @@ func handleSessionLoad(id string) *session.SessionMeta {
 	return meta
 }
 
-// handleSessionDelete removes a session
-func handleSessionDelete(id string) {
-	// TODO: remove
+// removeIfExists removes path, treating an already-missing file as success.
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// handleSessionDelete removes a session. The session's folder (subagent
+// histories and image blobs) and history file are removed before the meta
+// file, which is the index entry: a partial failure mid-way leaves the session
+// discoverable instead of orphaning its history. A folder that cannot be
+// removed is only a warning, so one undeletable file never blocks deleting the
+// rest of the session.
+func handleSessionDelete(id string) error {
 	meta, err := session.LoadSessionMeta(id)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading session: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("loading session: %w", err)
 	}
 	if meta == nil {
-		fmt.Fprintf(os.Stderr, "Session not found: %s\n", id)
 		fmt.Println("")
 		fmt.Println("Use 'late session list' to see available sessions.")
-		os.Exit(1)
+		return fmt.Errorf("session not found: %s", id)
 	}
 
-	// Delete metadata
-	sessionsDir, err := session.SessionDir()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error getting session directory: %v\n", err)
-		os.Exit(1)
-	}
-	metaPath := filepath.Join(sessionsDir, meta.ID+".meta.json")
-	if err := os.Remove(metaPath); err != nil {
-		fmt.Fprintf(os.Stderr, "Error deleting metadata: %v\n", err)
-		os.Exit(1)
+	// Delete the session's folder (subagent histories and image blobs) first.
+	// RemoveSessionFolder treats a missing folder as success, so legacy flat
+	// sessions are a no-op. A failure here is a warning, not an error: the
+	// history and meta files must still go so the session stays deletable.
+	if err := session.RemoveSessionFolder(meta.ID); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: Failed to delete session folder: %v\n", err)
 	}
 
 	// Delete history file
-	if err := os.Remove(meta.HistoryPath); err != nil {
-		fmt.Fprintf(os.Stderr, "Error deleting history: %v\n", err)
-		os.Exit(1)
+	if err := removeIfExists(meta.HistoryPath); err != nil {
+		return fmt.Errorf("deleting history: %w", err)
 	}
 
-	// Delete the session's subagent history folder (hierarchical layout). No-op for
-	// legacy flat sessions without a folder. Non-fatal: the session itself is already
-	// gone, so don't block the success message on leftover artifacts.
-	if err := session.RemoveSessionFolder(meta.ID); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to delete subagent history folder: %v\n", err)
+	// Delete metadata last: it is the index entry, so removing it only once
+	// everything else is gone keeps a partial failure recoverable.
+	sessionsDir, err := session.SessionDir()
+	if err != nil {
+		return fmt.Errorf("getting session directory: %w", err)
+	}
+	metaPath := filepath.Join(sessionsDir, meta.ID+".meta.json")
+	if err := removeIfExists(metaPath); err != nil {
+		return fmt.Errorf("deleting metadata: %w", err)
 	}
 
 	fmt.Printf("Deleted session: %s\n", meta.Title)
+	return nil
 }
 
 // handleWorktreeCommand processes worktree subcommands
@@ -1808,11 +1821,16 @@ func buildRegistries(c *client.Client, historyPath string, history []client.Chat
 	mainTools["target_edit"] = false
 
 	subagentRegistry := tool.NewRegistry()
-	executor.RegisterTools(subagentRegistry, mainTools, "Subagent")
+	// The subagent registry is shared and has no session of its own, so it
+	// probes the root client for vision support at call time.
+	executor.RegisterToolsWithCaps(subagentRegistry, mainTools, common.Capabilities{Vision: func() bool { return c != nil && c.SupportsVision() }}, "Subagent")
 	executor.RegisterExternalTools(subagentRegistry, enabledExternalTools)
 
 	sess := session.New(c, historyPath, history, systemPrompt, useTools)
-	executor.RegisterTools(sess.Registry, mainTools, "Orchestrator")
+	// Read the session's client at call time so a /model switch (which swaps
+	// the client via sess.SetClient) is honoured; a session without a client
+	// reports no vision instead of panicking.
+	executor.RegisterToolsWithCaps(sess.Registry, mainTools, common.Capabilities{Vision: sess.SupportsVision}, "Orchestrator")
 	if !limitPlanner {
 		executor.RegisterExternalTools(sess.Registry, enabledExternalTools)
 	}

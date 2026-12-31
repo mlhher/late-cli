@@ -689,17 +689,53 @@ func (o *BaseOrchestrator) run() {
 				o.eventCh <- common.StatusEvent{ID: o.id, Status: "idle"}
 				break
 			}
-			// If the error is about unsupported image input, roll back the user message
-			// so it doesn't poison the context for future requests.
+			// If the error is about unsupported image input, roll back the
+			// user message so it doesn't poison the context for future
+			// requests — but only when the message on top of history actually
+			// carries an image we can remove.
+			//
+			// Images no longer live only in user messages: a tool result can
+			// carry one too (a late_image_ref part), and the resolver hoists it
+			// into the request. When the provider rejects such an image, the
+			// message on top of history is usually that role:"tool" message, so
+			// a tool-sourced image cannot be removed here: the pop is skipped
+			// and the rollback no longer fires, which means the session needs
+			// /rewind or /new to get rid of the image. Popping unconditionally
+			// would be worse than doing nothing — with a user message on top it
+			// would delete the user's prompt while leaving the offending image
+			// in place, so every retry would fail identically.
+			//
+			// The status sentinel carries that distinction: image_unsupported
+			// means the offending message was just popped (TUI: "Model does not
+			// support images"), image_unsupported_in_history means the image
+			// sits in a message this rollback cannot remove, so the TUI can
+			// point the user at /rewind or /new instead of leaving the session
+			// silently bricked.
 			errStr := err.Error()
 			if strings.Contains(errStr, "image input is not supported") ||
 				strings.Contains(errStr, "image_input") ||
 				strings.Contains(errStr, "does not support image") {
-				// Remove the last user message from history
-				if len(o.sess.History) > 0 && o.sess.History[len(o.sess.History)-1].Role == "user" {
-					o.sess.History = o.sess.History[:len(o.sess.History)-1]
+				// The sentinel is decided BEFORE the pop: image_unsupported
+				// asserts that the offending message was removed, so it must
+				// only be picked when the pop below will actually happen.
+				statusErr := imageUnsupportedError(o.sess.History)
+				if lastMessageCarriesImage(o.sess.History) {
+					// PopLastUserMessage persists the truncation, unlike a
+					// bare slice shrink of the in-memory history: without the
+					// write the rejected message stayed on disk, so a restart,
+					// --continue or /new brought it back and the very next
+					// request failed with the identical error.
+					//
+					// A persistence failure is reported through the diagnostics
+					// sink instead of being swallowed: the in-memory history is
+					// already truncated, so the sentinel still has to stay
+					// image_unsupported (the pop did happen), but the user is
+					// told that the rollback may not survive a restart.
+					if _, saveErr := o.sess.PopLastUserMessage(); saveErr != nil {
+						o.reportf("image rollback: removed the rejected message from memory, but saving the rollback to disk failed: %v\n", saveErr)
+					}
 				}
-				o.eventCh <- common.StatusEvent{ID: o.id, Status: "error", Error: fmt.Errorf("image_unsupported")}
+				o.eventCh <- common.StatusEvent{ID: o.id, Status: "error", Error: statusErr}
 			} else if errors.Is(err, client.ErrContextExceeded) {
 				// Context exhaustion is NOT a rejected request body even
 				// though providers usually deliver it as a 400: the
@@ -717,8 +753,8 @@ func (o *BaseOrchestrator) run() {
 				// The API rejected the request body even after the executor's bad-body
 				// retries. Roll the turn back so the session returns to its pre-submit
 				// state: the user can edit and resend instead of every retry rebuilding
-				// the same rejected request. Persisted via PopLastUserMessage (unlike
-				// the image rollback above, this must survive a restart).
+				// the same rejected request. Persisted via PopLastUserMessage like the
+				// image rollback above, so the rollback survives a restart.
 				var se *client.StatusError
 				if errors.As(err, &se) {
 					rolled, saveErr := o.sess.PopLastUserMessage()
@@ -749,6 +785,52 @@ func (o *BaseOrchestrator) run() {
 	if o.IsStopRequested() {
 		o.eventCh <- common.StopRequestedEvent{ID: o.id}
 	}
+}
+
+// lastMessageCarriesImage reports whether the message on top of history is a
+// user message whose parts include an inline image. It is the guard for the
+// unsupported-image rollback: the pop is only safe when the message it would
+// remove is the very message carrying the image the provider rejected.
+//
+// A tool-sourced image (a role:"tool" message with a late_image_ref part) can
+// never satisfy this predicate, so the rollback does not fire for it and the
+// session needs /rewind or /new instead. That is deliberate: popping the last
+// user message in that case would delete the user's prompt while leaving the
+// offending image in history, so every retry would fail identically. Because
+// nothing is popped there, imageUnsupportedError reports that case as
+// image_unsupported_in_history so the TUI can say so.
+func lastMessageCarriesImage(history []client.ChatMessage) bool {
+	if len(history) == 0 {
+		return false
+	}
+	last := history[len(history)-1]
+	if last.Role != "user" {
+		return false
+	}
+	for _, p := range last.Content.Parts {
+		if p.Type == client.ContentPartImageURL {
+			return true
+		}
+	}
+	return false
+}
+
+// imageUnsupportedError picks the status error for a rejected image request.
+// image_unsupported means the offending message was just popped (a user message
+// that carried the image); image_unsupported_in_history means the image lives in
+// a message this rollback cannot remove (a tool result), so the session needs
+// /rewind or /new — the TUI renders a different hint for it.
+//
+// It must be called BEFORE the rollback pops anything: image_unsupported
+// asserts that the rejected message is gone, so it is only truthful when the
+// pop is about to happen (lastMessageCarriesImage is true). Deciding after the
+// pop would mislabel a no-op rollback as a successful one and the user would
+// never be told to /rewind or /new.
+func imageUnsupportedError(history []client.ChatMessage) error {
+	if lastMessageCarriesImage(history) {
+		return errors.New("image_unsupported")
+	}
+	return errors.New("image_unsupported_in_history")
 }
 
 // isBadRequestStatusError reports whether err carries an HTTP 400 from the
@@ -865,6 +947,11 @@ func (o *BaseOrchestrator) Rewind(index int) error {
 		if err := session.SaveHistory(o.sess.HistoryPath, o.sess.History); err != nil {
 			return err
 		}
+		// Rewind writes through SaveHistory directly and never reaches the
+		// session's own save path, so the image sweep has to be called here or a
+		// rewind past an image would orphan its blob. Best-effort and a no-op when
+		// the session has no images directory.
+		o.sess.PruneImages()
 		return o.sess.UpdateSessionMetadata()
 	}
 	return nil

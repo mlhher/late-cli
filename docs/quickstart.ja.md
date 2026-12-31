@@ -425,7 +425,7 @@ LLM API の一時的な障害は自動でリトライされるため、不安定
 | `--gemma-thinking` | Gemma 4 モデルに思考トークンを挿入 |
 | `--subagent-max-turns <n>` | サブエージェントごとの最大ターン数を設定（デフォルト：500） |
 | `--append-system-prompt "..."` | システムプロンプトにテキストを追記（追加の指示など） |
-| `--enable-images` | モデルを画像対応として扱う（llama.cpp 以外のサーバー向け） |
+| `--enable-images` | モデルを画像対応として扱う（llama.cpp 以外のサーバー向け）。エージェントが `read_file` で読み取った画像や MCP ツールから受け取った画像を添付するかどうかも制御する |
 | `--save-subagent-histories` | サブエージェントの会話履歴をディスクに保存 |
 | `--max-async-subagents <n>` | 同時に実行できるサブエージェントの上限（デフォルト：1）。環境変数：`LATE_MAX_ASYNC_SUBAGENTS` |
 | `--auto-switch-view-on-spawn` | 新しく起動したサブエージェントの画面に、TAB を押さずに自動で切り替える（デフォルト：オフ。`config.json` の `auto_switch_view_on_spawn` で保存可能） |
