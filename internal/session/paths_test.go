@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -195,5 +196,123 @@ func TestSubagentHistoryPathValidInputs(t *testing.T) {
 	wantPath := filepath.Join(tmpDir, "session-x", "subagents", "coder-subagent-0.json")
 	if gotPath != wantPath {
 		t.Errorf("Expected SubagentHistoryPath %q, got %q", wantPath, gotPath)
+	}
+}
+
+func TestImagesDirForHistoryPath(t *testing.T) {
+	tests := []struct {
+		name        string
+		historyPath string
+		want        string
+		wantErr     bool
+	}{
+		{
+			name:        "root session history",
+			historyPath: "/sessions/session-20250101-120000.json",
+			want:        filepath.Join("/sessions", "session-20250101-120000", "images"),
+		},
+		{
+			name:        "subagent history uses the same single rule",
+			historyPath: "/sessions/session-parent/subagents/coder-0.json",
+			want:        filepath.Join("/sessions", "session-parent", "subagents", "coder-0", "images"),
+		},
+		{
+			name:        "history path with no directory part",
+			historyPath: "history.json",
+			wantErr:     true,
+		},
+		{
+			name:        "empty history path",
+			historyPath: "",
+			wantErr:     true,
+		},
+		{
+			name:        "empty session id",
+			historyPath: "/sessions/.json",
+			wantErr:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := imagesDirForHistoryPath(tt.historyPath)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("Expected error from imagesDirForHistoryPath(%q), got %q", tt.historyPath, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("imagesDirForHistoryPath(%q) returned error: %v", tt.historyPath, err)
+			}
+			if got != tt.want {
+				t.Errorf("Expected imagesDirForHistoryPath(%q) = %q, got %q", tt.historyPath, tt.want, got)
+			}
+		})
+	}
+
+	// The helper is pure path arithmetic: nothing may be created on disk.
+	tmpDir := t.TempDir()
+	got, err := imagesDirForHistoryPath(filepath.Join(tmpDir, "session-20250101-120000.json"))
+	if err != nil {
+		t.Fatalf("imagesDirForHistoryPath returned error: %v", err)
+	}
+	if _, err := os.Stat(got); !os.IsNotExist(err) {
+		t.Errorf("Expected no images dir %q on disk, got stat err=%v", got, err)
+	}
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatalf("Failed to read temp dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("Expected temp dir to remain empty, found %d entries: %v", len(entries), entries)
+	}
+}
+
+func TestSubagentImageDir(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Mock SessionDir
+	oldSessionDir := SessionDir
+	SessionDir = func() (string, error) { return tmpDir, nil }
+	t.Cleanup(func() { SessionDir = oldSessionDir })
+
+	const parentID = "session-parent"
+	const childID = "coder-subagent-0"
+
+	want := filepath.Join(tmpDir, parentID, "subagents", childID, "images")
+	got, err := SubagentImageDir(parentID, childID)
+	if err != nil {
+		t.Fatalf("SubagentImageDir returned error: %v", err)
+	}
+	if got != want {
+		t.Errorf("Expected SubagentImageDir %q, got %q", want, got)
+	}
+
+	for _, badParent := range []string{"", ".", "..", "a/b", "../escape"} {
+		got, err := SubagentImageDir(badParent, childID)
+		if err == nil {
+			t.Errorf("Expected error from SubagentImageDir for unsafe parent ID %q, got %q", badParent, got)
+		}
+	}
+
+	for _, badChild := range []string{"", ".", "..", "a/b", "../escape"} {
+		got, err := SubagentImageDir(parentID, badChild)
+		if err == nil {
+			t.Errorf("Expected error from SubagentImageDir for unsafe child ID %q, got %q", badChild, got)
+			continue
+		}
+		if !strings.Contains(err.Error(), "invalid child ID") {
+			t.Errorf("Expected error mentioning %q for unsafe child ID %q, got %v", "invalid child ID", badChild, err)
+		}
+	}
+
+	// Nothing may have been created on disk.
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatalf("Failed to read temp dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("Expected temp dir to remain empty, found %d entries: %v", len(entries), entries)
 	}
 }
