@@ -110,7 +110,7 @@ Late prefers a located error over silently accepting a typo'd config:
 
 | Key | Type | Default | CLI flag | Description |
 | --- | --- | --- | --- | --- |
-| `models` | array | `[]` | — | Model registry for `/model` and `agent_models`; each entry is `{id, url, key, model, context-size-tokens}` (see the nested schema below). |
+| `models` | array | `[]` | — | Model registry for `/model` and `agent_models`; each entry is `{id, url, key, model, session_id_header_name, context-size-tokens}` (see the nested schema below). |
 | `agent_models` | object | `{}` | — | Maps agent roles (`orchestrator`, `researcher`, `coder`, …) to a `models` entry `id` (or, legacy, its model name); persisted by `/model`. |
 | `openai_base_url` | string | `http://localhost:9931` | — | Base URL of the main OpenAI-compatible API; `OPENAI_BASE_URL` env overrides when set. |
 | `openai_api_key` | string | `""` | — | API key for the main provider; `OPENAI_API_KEY` env overrides when set. |
@@ -167,6 +167,14 @@ Each element of the `models` array is an object:
 * `url` (string, required) — OpenAI-compatible base URL.
 * `key` (string, required, may be `""`) — API key; local servers need none.
 * `model` (string, required) — the model name the provider serves.
+* `session_id_header_name` (string, optional) — HTTP header that carries the
+  conversation's session ID for providers that require per-session affinity
+  (e.g. `x-opencode-session` for OpenCode Go, `x-litellm-session-id` for
+  LiteLLM, `CommandCode-Session-Id` for CommandCode). The session ID is
+  random, stable within one conversation, and replaced on `/new`. OpenCode
+  hosts default to `x-opencode-session` when this is omitted, so existing
+  OpenCode Go configs need no change; other providers send no header when it
+  is empty.
 * `context-size-tokens` (number, optional, default `0` = unknown) — declares
   the model's context window in tokens for backends that never advertise it.
   llama.cpp is auto-discovered (the `/props` and `/v1/models` probes read

@@ -19,14 +19,15 @@ import (
 )
 
 type Config struct {
-	BaseURL      string
-	APIKey       string
-	Model        string
-	Timeout      time.Duration
-	EnableImages bool
-	LogitBias    map[string]int
-	AppVersion   string
-	UserAgent    string
+	BaseURL             string
+	APIKey              string
+	Model               string
+	SessionIDHeaderName string
+	Timeout             time.Duration
+	EnableImages        bool
+	LogitBias           map[string]int
+	AppVersion          string
+	UserAgent           string
 }
 
 type BackendType string
@@ -103,14 +104,19 @@ func isOpenCodeHost(baseURL string) bool {
 	return host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai")
 }
 
-// applySessionHeader sends the conversation's session ID as
-// x-opencode-session, only to OpenCode hosts and only when there is one, so
-// requests to every other provider stay unchanged.
+// applySessionHeader sends the conversation's session ID in the header named
+// by the model configuration. When no name is configured, OpenCode hosts keep
+// their default x-opencode-session header so existing OpenCode Go setups keep
+// working unchanged; every other provider sends no session header.
 func (c *Client) applySessionHeader(req *http.Request, sessionID string) {
-	if sessionID == "" || !isOpenCodeHost(c.cfg.BaseURL) {
+	headerName := c.cfg.SessionIDHeaderName
+	if headerName == "" && isOpenCodeHost(c.cfg.BaseURL) {
+		headerName = openCodeSessionHeader
+	}
+	if sessionID == "" || headerName == "" {
 		return
 	}
-	req.Header.Set(openCodeSessionHeader, sessionID)
+	req.Header.Set(headerName, sessionID)
 }
 
 // chatCompletionURL builds the chat completions endpoint from BaseURL.

@@ -170,8 +170,9 @@ type ChatCompletionRequest struct {
 	ExtraBody     map[string]any   `json:"extra_body,omitempty"`
 	OnConnect     func()           `json:"-"`
 	// SessionID identifies the conversation this request belongs to. It is
-	// never part of the JSON body; for OpenCode hosts it is sent as the
-	// x-opencode-session header (see applySessionHeader).
+	// never part of the JSON body; when the model config names a session
+	// header (Config.SessionIDHeaderName), it is sent there instead (see
+	// applySessionHeader). OpenCode hosts default to x-opencode-session.
 	SessionID string `json:"-"`
 }
 

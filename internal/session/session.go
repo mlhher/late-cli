@@ -31,14 +31,16 @@ type Session struct {
 	subagentSeq           int
 	saveSubagentHistories *bool
 	Registry              *tool.Registry
-	// requestSessionID identifies the current conversation to the provider
-	// (sent as x-opencode-session to OpenCode). It stays the same for every
-	// request of one conversation and is replaced by StartNewConversation.
+	// requestSessionID identifies the current conversation to the provider.
+	// When the model names a session header it is sent there; it stays the
+	// same for every request of one conversation and is replaced by
+	// StartNewConversation.
 	requestSessionID string
 }
 
 // newRequestSessionID returns a fresh random conversation ID in OpenCode's
-// ses_ form. It carries no user or machine data.
+// ses_ form (accepted by session-header providers). It carries no user or
+// machine data.
 func newRequestSessionID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)

@@ -42,6 +42,14 @@ type ModelSetting struct {
 	Key   string `json:"key"`
 	Model string `json:"model"`
 
+	// SessionIDHeaderName names the HTTP header that carries the conversation's
+	// session ID for providers that require one (e.g. "x-opencode-session" for
+	// OpenCode Go, "x-litellm-session-id" for LiteLLM, "CommandCode-Session-Id"
+	// for CommandCode). Leave empty for providers that use no session header;
+	// OpenCode hosts still default to x-opencode-session, and no header is
+	// sent to other providers.
+	SessionIDHeaderName string `json:"session_id_header_name,omitempty"`
+
 	// ContextSizeTokens declares the model's context window in tokens for
 	// backends that never advertise it. llama.cpp is auto-discovered (the
 	// /props + /v1/models probes read n_ctx), but generic OpenAI-compatible
