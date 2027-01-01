@@ -157,6 +157,9 @@ func ExecuteToolCalls(ctx context.Context, sess *session.Session, toolCalls []cl
 
 		result, err := runner(ctx, tc)
 		if err != nil {
+			// Images are staged by the base runner before any middleware sees
+			// the text, so a vetoed result has to drop them here.
+			pendingImages = nil
 			result = fmt.Sprintf("Error executing tool %s: %v", tc.Function.Name, err)
 		}
 		// The tool text plus any refusal notes become the message content; the
