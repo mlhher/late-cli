@@ -1979,6 +1979,14 @@ func (m Model) updateChat(msg tea.Msg) (Model, tea.Cmd) {
 				if event.Error != nil && event.Error.Error() == "image_unsupported" {
 					s.StatusText = "Model does not support images"
 					s.RenderedHistory = nil // Re-render to remove rolled-back message
+				} else if event.Error != nil && event.Error.Error() == "image_unsupported_in_history" {
+					// The offending image lives in a message the rollback
+					// could not remove (a tool result), so the history still
+					// holds it and every retry fails the same way: point the
+					// user at /rewind or /new. Nothing was rolled back, so
+					// RenderedHistory is kept (no re-render needed) and Error
+					// stays nil so the transcript does not paint an error card.
+					s.StatusText = "Model does not support images — use /rewind or /new to remove it from history"
 				} else {
 					s.StatusText = fmt.Sprintf("Error: %v", event.Error)
 					s.Error = event.Error

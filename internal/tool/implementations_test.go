@@ -1,10 +1,14 @@
 package tool
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"late/internal/common"
 	"late/internal/skill"
 	"net/http"
@@ -1270,4 +1274,152 @@ func TestReadFileTool_PDFPrefixIsBinary(t *testing.T) {
 	}
 
 	assertBinaryNotice(t, result, filePath, "application/pdf", len(data))
+}
+
+// --- read_file image branch -------------------------------------------------
+//
+// A real, decodable image takes the image branch (before the binary check,
+// because images contain NUL bytes) and yields an ImageRef plus a one-line
+// summary; a blob that merely sniffs as an unsupported image MIME gets a
+// dedicated notice, and a stub JPEG that fails to decode must still fall
+// through to the binary notice rather than be swallowed by that message.
+
+// encodeTestImage produces a real, decodable image of the given size encoded as
+// "jpeg" or "png".
+func encodeTestImage(t *testing.T, format string, width, height int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	var buf bytes.Buffer
+	var err error
+	switch format {
+	case "jpeg":
+		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85})
+	case "png":
+		err = png.Encode(&buf, img)
+	default:
+		t.Fatalf("unsupported test image format %q", format)
+	}
+	if err != nil {
+		t.Fatalf("%s.Encode: %v", format, err)
+	}
+	return buf.Bytes()
+}
+
+func TestReadFileTool_ImageReturnsImageRef(t *testing.T) {
+	tests := []struct {
+		name     string
+		format   string
+		fileName string
+		wantMime string
+		width    int
+		height   int
+	}{
+		{
+			name: "jpeg", format: "jpeg", fileName: "photo.jpg",
+			wantMime: "image/jpeg", width: 64, height: 48,
+		},
+		{
+			name: "png", format: "png", fileName: "diagram.png",
+			wantMime: "image/png", width: 40, height: 30,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := encodeTestImage(t, tt.format, tt.width, tt.height)
+			filePath := writeTempBytes(t, tt.fileName, data)
+			args := json.RawMessage(`{"path": "` + filePath + `"}`)
+
+			// The default tool has no vision probe: the image branch is not
+			// gated on vision, only the description sentence is.
+			tool := NewReadFileTool()
+
+			out, err := tool.ExecuteWithImages(context.Background(), args)
+			if err != nil {
+				t.Fatalf("ExecuteWithImages() error = %v", err)
+			}
+			if len(out.Images) != 1 {
+				t.Fatalf("len(out.Images) = %d, want 1", len(out.Images))
+			}
+			ref := out.Images[0]
+			if ref.Name != filepath.Base(filePath) {
+				t.Errorf("ImageRef.Name = %q, want %q", ref.Name, filepath.Base(filePath))
+			}
+			if ref.Mime != tt.wantMime {
+				t.Errorf("ImageRef.Mime = %q, want %q", ref.Mime, tt.wantMime)
+			}
+			// The tool read the file already; it must hand the bytes over so the
+			// session does not read the path a second time.
+			if ref.Data == nil {
+				t.Error("ImageRef.Data = nil, want the file bytes")
+			} else if !bytes.Equal(ref.Data, data) {
+				t.Errorf("ImageRef.Data (%d bytes) is not byte-equal to the file contents (%d bytes)", len(ref.Data), len(data))
+			}
+
+			wantText := fmt.Sprintf("Image file: %s (%s, %dx%d)", filePath, tt.wantMime, tt.width, tt.height)
+			if out.Text != wantText {
+				t.Errorf("Text = %q, want %q", out.Text, wantText)
+			}
+		})
+	}
+}
+
+func TestReadFileTool_UnsupportedImageFormatMessage(t *testing.T) {
+	// RIFF + four NUL bytes + "WEBPVP" is the WebP magic http.DetectContentType
+	// looks for (it masks the byte after "WEBP" against 'V' and 'P'), so the
+	// blob sniffs as image/webp while the NUL bytes make IsBinary true. Go's
+	// image package has no WebP decoder, so DecodeConfig fails and the image
+	// branch falls through to the unsupported-image notice.
+	riffWebP := append([]byte("RIFF\x00\x00\x00\x00WEBPVP"), make([]byte, 32)...)
+	if mime := http.DetectContentType(riffWebP); mime != "image/webp" {
+		t.Fatalf("fixture must sniff as image/webp, got %q", mime)
+	}
+	if !IsBinary(riffWebP) {
+		t.Fatal("fixture must be binary so it reaches the notice branch")
+	}
+	filePath := writeTempBytes(t, "picture.webp", riffWebP)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	want := fmt.Sprintf("image file: %s (image/webp) — this image format is not supported; convert it to PNG, JPEG or GIF.", filePath)
+	if result != want {
+		t.Errorf("Execute() =\n%q\nwant:\n%q", result, want)
+	}
+}
+
+func TestReadFileTool_StubJPEGStillGetsBinaryNotice(t *testing.T) {
+	jpeg := minimalJPEG()
+	filePath := writeTempBytes(t, "stub.jpg", jpeg)
+
+	tool := NewReadFileTool()
+	args := json.RawMessage(`{"path": "` + filePath + `"}`)
+	result, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	// image/jpeg is a supported MIME, so a JPEG that fails to decode must not
+	// be turned into the unsupported-format message.
+	assertBinaryNotice(t, result, filePath, "image/jpeg", len(jpeg))
+}
+
+func TestReadFileTool_DescriptionGatesImageSentence(t *testing.T) {
+	const baseDesc = "Read the content of a file. Output lines use '<line_number>|<content>' with no extra space after '|'; everything after '|' is exact file content."
+	const visionSentence = " Image files are returned as an image; a session can attach up to "
+	wantVisionDesc := baseDesc + visionSentence + fmt.Sprintf("%d images.", common.MaxImagesPerSession)
+
+	if got := NewReadFileTool().Description(); got != baseDesc {
+		t.Errorf("NewReadFileTool().Description() =\n%q\nwant:\n%q", got, baseDesc)
+	}
+	if got := NewReadFileToolWithCaps(common.Capabilities{Vision: func() bool { return false }}).Description(); got != baseDesc {
+		t.Errorf("Description() with vision=false =\n%q\nwant:\n%q", got, baseDesc)
+	}
+	if got := NewReadFileToolWithCaps(common.Capabilities{Vision: func() bool { return true }}).Description(); got != wantVisionDesc {
+		t.Errorf("Description() with vision=true =\n%q\nwant:\n%q", got, wantVisionDesc)
+	}
 }

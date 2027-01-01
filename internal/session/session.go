@@ -36,6 +36,14 @@ type Session struct {
 	// same for every request of one conversation and is replaced by
 	// StartNewConversation.
 	requestSessionID string
+	// imgMu serialises image blob writes against image sweeps: a blob is durable
+	// before the ref that points at it reaches history, and a sweep must never
+	// observe that intermediate state.
+	imgMu sync.Mutex
+	// imageDir, when non-empty, is the images directory for a session whose
+	// history path cannot supply one: a subagent session whose history is not
+	// persisted. It is pinned by SetImageDir and cleared by StartNewConversation.
+	imageDir string
 }
 
 // newRequestSessionID returns a fresh random conversation ID in OpenCode's
@@ -128,7 +136,17 @@ func (s *Session) ExecuteTool(ctx context.Context, tc client.ToolCall) (string, 
 // supplied one, appends to history, and persists. The timestamp drives the
 // optional [HH:MM:SS] prefix in the TUI transcript; legacy history entries
 // that predate the field keep an empty Timestamp.
+//
+// It takes imgMu because persisting can sweep the session's image blobs;
+// appendMessageLocked is the same thing for callers that already hold it.
 func (s *Session) appendMessage(msg client.ChatMessage) error {
+	s.imgMu.Lock()
+	defer s.imgMu.Unlock()
+	return s.appendMessageLocked(msg)
+}
+
+// appendMessageLocked is appendMessage for callers that already hold imgMu.
+func (s *Session) appendMessageLocked(msg client.ChatMessage) error {
 	if msg.Timestamp == "" {
 		msg.Timestamp = time.Now().Format(time.RFC3339)
 	}
@@ -198,6 +216,8 @@ func (s *Session) AddAssistantMessage(content, reasoning string) error {
 // removed (false = no-op: empty history or non-user tail). The error is a
 // persistence error, returned only when a change was made.
 func (s *Session) PopLastUserMessage() (bool, error) {
+	s.imgMu.Lock()
+	defer s.imgMu.Unlock()
 	if len(s.History) == 0 || s.History[len(s.History)-1].Role != "user" {
 		return false, nil
 	}
@@ -231,6 +251,8 @@ func (s *Session) PopLastUserMessage() (bool, error) {
 
 // AppendToLastMessage appends content to the last message (continuation).
 func (s *Session) AppendToLastMessage(content, reasoning string) error {
+	s.imgMu.Lock()
+	defer s.imgMu.Unlock()
 	if len(s.History) == 0 {
 		return fmt.Errorf("no history to append to")
 	}
@@ -283,7 +305,12 @@ func (s *Session) StartStream(ctx context.Context, extraBody map[string]any, onC
 	// which strict OpenAI-compatible endpoints reject with HTTP 400. The
 	// sanitizer repairs the copy sent to the API; the saved history is
 	// intentionally left untouched.
-	messages = append(messages, SanitizeForRequest(s.History)...)
+	// Image refs are resolved after sanitizing so the sanitizer's copy
+	// semantics are untouched, and the resolver is pure/total — a missing blob
+	// becomes a text placeholder, never an error.
+	sanitized := SanitizeForRequest(s.History)
+	dir, _ := s.ImagesDir()
+	messages = append(messages, ResolveImageRefs(sanitized, dir)...)
 
 	var onConn func()
 	if len(onConnect) > 0 && onConnect[0] != nil {
@@ -447,7 +474,26 @@ func (s *Session) UpdateSessionMetadata() error {
 // StartNewConversation preserves the current conversation and switches this
 // session to a fresh history file. The new file is created when the first
 // message is saved, matching startup behavior for an empty session.
+//
+// It takes imgMu because it is reachable while a run is in flight: the TUI's
+// /new calls BaseOrchestrator.Reset (internal/orchestrator/base.go), which
+// holds o.mu and then calls in here, while the run goroutine may be inside
+// AppendToolResultWithImages holding imgMu with a blob already written but its
+// ref not yet in history. Without the lock, /new landing in that window
+// replaces HistoryPath (and clears imageDir) under the append, so
+// saveAndNotify -> pruneImagesLocked re-derives a DIFFERENT images directory
+// for the sweep: the ref is recorded in the new history while its blob is left
+// behind in the old directory, and every later request renders
+// "[image unavailable: ...]" with no error anywhere.
+//
+// Lock order stays o.mu -> imgMu: Reset and Rewind in
+// internal/orchestrator/base.go hold o.mu and reach imgMu through
+// StartNewConversation / PruneImages, and nothing takes imgMu and then o.mu.
+// Do not invert that order here.
 func (s *Session) StartNewConversation() error {
+	s.imgMu.Lock()
+	defer s.imgMu.Unlock()
+
 	if s.HistoryPath != "" && len(s.History) > 0 {
 		if err := SaveHistory(s.HistoryPath, s.History); err != nil {
 			return err
@@ -469,6 +515,7 @@ func (s *Session) StartNewConversation() error {
 	now := time.Now()
 	sessionID := fmt.Sprintf("session-%s-%09d", now.Format("20060102-150405"), now.Nanosecond())
 	s.HistoryPath = filepath.Join(dir, sessionID+".json")
+	s.imageDir = ""
 	s.History = []client.ChatMessage{}
 	s.requestSessionID = newRequestSessionID()
 	return nil
@@ -515,6 +562,7 @@ func (s *Session) saveAndNotify() error {
 	if err := SaveHistory(s.HistoryPath, s.History); err != nil {
 		return err
 	}
+	s.pruneImagesLocked()
 	return s.UpdateSessionMetadata()
 }
 

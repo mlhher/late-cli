@@ -493,6 +493,25 @@ func ApprovalKeyForTool(t common.Tool, fallbackName string, args json.RawMessage
 	return fallbackName
 }
 
+// parseMCPCallArgs decodes the mcp_call argument envelope shared by the direct
+// and unwrapped forms: a tool name, and the inner arguments defaulted to "{}".
+// It performs no validation of the name itself; callers decide how an empty
+// name or a decode failure is reported.
+func parseMCPCallArgs(args json.RawMessage) (name string, inner json.RawMessage, err error) {
+	var p struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(args, &p); err != nil {
+		return "", nil, err
+	}
+	inner = p.Arguments
+	if len(inner) == 0 || string(inner) == "null" {
+		inner = json.RawMessage(`{}`)
+	}
+	return strings.TrimSpace(p.Name), inner, nil
+}
+
 // UnwrapMCPCall inspects a tool invocation and, when it calls mcp_call with a
 // non-empty target name, returns the canonical target MCP tool name (resolved
 // via reg when available, like ApprovalKeyForTool), the inner JSON arguments
@@ -502,14 +521,10 @@ func UnwrapMCPCall(reg *common.ToolRegistry, name, rawArgs string) (targetName s
 	if name != "mcp_call" {
 		return name, json.RawMessage(rawArgs), false
 	}
-	var p struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal([]byte(rawArgs), &p); err != nil {
+	target, inner, err := parseMCPCallArgs(json.RawMessage(rawArgs))
+	if err != nil {
 		return name, json.RawMessage(rawArgs), false
 	}
-	target := strings.TrimSpace(p.Name)
 	if target == "" {
 		return name, json.RawMessage(rawArgs), false
 	}
@@ -519,10 +534,6 @@ func UnwrapMCPCall(reg *common.ToolRegistry, name, rawArgs string) (targetName s
 				target = resolved.Name()
 			}
 		}
-	}
-	inner := p.Arguments
-	if len(inner) == 0 || string(inner) == "null" {
-		inner = json.RawMessage(`{}`)
 	}
 	return target, inner, true
 }
@@ -550,25 +561,53 @@ func (t *MCPCallTool) CallString(args json.RawMessage) string {
 	return "Calling deferred MCP tool..."
 }
 
-func (t *MCPCallTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
-	var p struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+var (
+	// The compiler already guarantees common.Tool at the registration site;
+	// losing this one would silently stop images flowing through mcp_call.
+	_ common.ImageTool = (*MCPCallTool)(nil)
+)
+
+// resolveCall parses the mcp_call arguments and resolves the target tool.
+// Both Execute and ExecuteWithImages go through it so the two paths parse
+// identically.
+func (t *MCPCallTool) resolveCall(args json.RawMessage) (common.Tool, json.RawMessage, error) {
+	name, rawArgs, err := parseMCPCallArgs(args)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid arguments: %w", err)
 	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return "", fmt.Errorf("invalid arguments: %w", err)
-	}
-	name := strings.TrimSpace(p.Name)
 	if name == "" {
-		return "", fmt.Errorf("name is required")
+		return nil, nil, fmt.Errorf("name is required")
 	}
 	target, err := resolveDeferredTool(name, t.byName, t.byBare)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
-	rawArgs := p.Arguments
-	if len(rawArgs) == 0 || string(rawArgs) == "null" {
-		rawArgs = json.RawMessage(`{}`)
+	return target, rawArgs, nil
+}
+
+// Execute runs the deferred MCP tool named in args.
+func (t *MCPCallTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	out, err := t.ExecuteWithImages(ctx, args)
+	return out.Text, err
+}
+
+// ExecuteWithImages resolves the deferred tool and forwards the call, keeping
+// any images it returned. A deferred MCP tool is still an MCP tool: a
+// screenshot taken through mcp_call has to reach the model exactly as it would
+// when the server's tools are registered directly. Without this, a server
+// large enough to be deferred (Playwright exposes ~50 tools) could never
+// deliver an image at all.
+func (t *MCPCallTool) ExecuteWithImages(ctx context.Context, args json.RawMessage) (common.ToolOutput, error) {
+	target, rawArgs, err := t.resolveCall(args)
+	if err != nil {
+		return common.ToolOutput{}, err
 	}
-	return target.Execute(ctx, rawArgs)
+	if it, ok := target.(common.ImageTool); ok {
+		return it.ExecuteWithImages(ctx, rawArgs)
+	}
+	text, err := target.Execute(ctx, rawArgs)
+	if err != nil {
+		return common.ToolOutput{}, err
+	}
+	return common.ToolOutput{Text: text}, nil
 }

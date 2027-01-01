@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -809,4 +810,133 @@ func TestNewSubagentOrchestratorWithRegistry_StrictToolScoping(t *testing.T) {
 			t.Errorf("coder must not inherit write_implementation_plan")
 		}
 	})
+}
+
+// newTestSubagentSession builds a subagent session through the real
+// NewSubagentOrchestrator path and returns its session. enableImages drives the
+// client's vision capability; parentSessionID and enabledTools are passed
+// through.
+//
+// The sessions dir is a per-test t.TempDir pinned via setSessionDirForTest, and
+// both it and the child ID minted by the orchestrator are returned alongside the
+// session so callers can assert on the on-disk layout.
+func newTestSubagentSession(t *testing.T, agentType string, enableImages bool, parentSessionID string, enabledTools map[string]bool) (sess *session.Session, c *client.Client, childID, sessionsDir string) {
+	t.Helper()
+
+	sessionsDir = t.TempDir()
+	setSessionDirForTest(t, sessionsDir)
+
+	// EnableImages is the vision override; with it false (and no /props server
+	// behind BaseURL) the client reports no vision.
+	c = client.NewClient(client.Config{BaseURL: "http://localhost:0", EnableImages: enableImages})
+	mockSession := session.New(c, filepath.Join(sessionsDir, "mock-session.json"), []client.ChatMessage{}, "mock system prompt", true)
+	parent := orchestrator.NewBaseOrchestrator("parent", mockSession, nil, 10)
+
+	child, err := NewSubagentOrchestrator(
+		c,
+		"test goal",
+		[]string{},
+		agentType,
+		enabledTools,
+		false, // injectCWD
+		false, // gemmaThinking
+		10,    // maxTurns
+		parentSessionID,
+		false, // saveSubagentHistory
+		parent,
+		nil, // messenger
+		nil, // subagentRegistry
+	)
+	if err != nil {
+		t.Fatalf("Failed to create subagent orchestrator: %v", err)
+	}
+
+	childBase, ok := child.(*orchestrator.BaseOrchestrator)
+	if !ok {
+		t.Fatalf("Expected BaseOrchestrator, got %T", child)
+	}
+	return childBase.Session(), c, child.ID(), sessionsDir
+}
+
+// TestSubagentSessionPinsImagesDirWithoutHistory verifies that a subagent whose
+// history is not persisted (saveSubagentHistory=false, the default) still gets
+// image storage when a parent session ID is known: the directory is pinned
+// under the parent session's folder, so session.RemoveSessionFolder removes it
+// together with the rest of the parent.
+func TestSubagentSessionPinsImagesDirWithoutHistory(t *testing.T) {
+	const parentSessionID = "session-20250101-120000"
+	sess, _, childID, sessionsDir := newTestSubagentSession(t, "researcher", false, parentSessionID, map[string]bool{})
+
+	dir, ok := sess.ImagesDir()
+	if !ok {
+		t.Fatalf("Expected ImagesDir() to report image storage for a subagent with a parent session ID")
+	}
+
+	// Never guess the child ID: take it from the orchestrator and cross-check
+	// the layout from the returned path itself.
+	want := filepath.Join(sessionsDir, parentSessionID, "subagents", childID, "images")
+	if dir != want {
+		t.Errorf("ImagesDir() = %q, want %q", dir, want)
+	}
+	if got := filepath.Base(filepath.Dir(dir)); got != childID {
+		t.Errorf("child segment of images dir = %q, want %q (dir %q)", got, childID, dir)
+	}
+	if got := filepath.Base(filepath.Dir(filepath.Dir(dir))); got != "subagents" {
+		t.Errorf("expected a %q segment in %q, got %q", "subagents", dir, got)
+	}
+
+	// The pinned directory is only a path: PutImage creates it on demand.
+	if _, err := os.Stat(dir); err == nil {
+		t.Errorf("Expected images dir %s NOT to exist on disk", dir)
+	}
+}
+
+// TestSubagentSessionWithoutParentHasNoImagesDir verifies that an in-memory
+// subagent session (no history path) with no parent session ID has no image
+// storage at all, so image attachments are reported as a note instead of
+// writing to an unrelated location.
+func TestSubagentSessionWithoutParentHasNoImagesDir(t *testing.T) {
+	sess, _, _, _ := newTestSubagentSession(t, "researcher", false, "", map[string]bool{})
+
+	if dir, ok := sess.ImagesDir(); ok {
+		t.Errorf("Expected no image storage without a parent session ID, got %q", dir)
+	}
+}
+
+// TestSubagentReadFileDescriptionFollowsVision verifies that the subagent's
+// built-in read_file advertises image reading only when the subagent client
+// reports vision. This is the subagent counterpart of the main session's probe:
+// subagents inherit read_file, so the tool block they send must match their own
+// client's capability.
+func TestSubagentReadFileDescriptionFollowsVision(t *testing.T) {
+	// Assert on the cap-bearing substring, derived from the constant, so a
+	// wording tweak in one place does not freeze the full sentence in three
+	// packages.
+	wantSub := fmt.Sprintf("up to %d images", common.MaxImagesPerSession)
+
+	cases := []struct {
+		name         string
+		enableImages bool
+	}{
+		{name: "vision client advertises images", enableImages: true},
+		{name: "non-vision client omits images", enableImages: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, c, _, _ := newTestSubagentSession(t, "coder", tc.enableImages, "", map[string]bool{"read_file": true})
+			if got := c.SupportsVision(); got != tc.enableImages {
+				t.Fatalf("fixture client SupportsVision() = %v, want %v", got, tc.enableImages)
+			}
+
+			readFile := sess.Registry.Get("read_file")
+			if readFile == nil {
+				t.Fatalf("Expected the subagent registry to contain read_file")
+			}
+			desc := readFile.Description()
+			if got := strings.Contains(desc, wantSub); got != tc.enableImages {
+				t.Errorf("read_file description contains the image cap substring %q = %v, want %v (description: %q)", wantSub, got, tc.enableImages, desc)
+			}
+		})
+	}
 }

@@ -518,3 +518,72 @@ func TestTranscriptTableHeaderSeparatorUniformity(t *testing.T) {
 		t.Fatalf("table separator row contains leaked foreground color: %q", sepRow)
 	}
 }
+
+// readFileImageHistory is an assistant turn that calls read_file plus the tool
+// result carrying the late_image_ref parts the transcript labels the turn with.
+func readFileImageHistory(parts ...client.ContentPart) []client.ChatMessage {
+	return []client.ChatMessage{
+		{
+			Role: "assistant",
+			ToolCalls: []client.ToolCall{
+				{ID: "tc_1", Function: client.FunctionCall{Name: "read_file"}},
+			},
+		},
+		{
+			Role:       "tool",
+			ToolCallID: "tc_1",
+			Content:    client.MessageContent{Parts: parts},
+		},
+	}
+}
+
+// renderTranscriptContent renders history at the standard 100x40 test size and
+// returns the plain (ANSI-stripped) transcript rows joined by newlines.
+func renderTranscriptContent(t *testing.T, history []client.ChatMessage) string {
+	t.Helper()
+	m, _ := newViewportBenchmarkModel(history)
+	m.SetSize(100, 40)
+	return ansi.Strip(testTranscriptContent(m))
+}
+
+func TestTranscriptImageLabel(t *testing.T) {
+	blob := strings.Repeat("a", 64) + ".jpg"
+	history := readFileImageHistory(
+		client.ContentPart{Type: client.ContentPartText, Text: "Image file: photo.jpg (image/jpeg, 500x281)"},
+		client.ContentPart{Type: client.ContentPartImageRef, ImageRef: blob, ImageName: "photo.jpg", ImageWidth: 500, ImageHeight: 281},
+	)
+	content := renderTranscriptContent(t, history)
+	if !strings.Contains(content, "↳ image: photo.jpg (500x281)") {
+		t.Fatalf("missing image label in:\n%s", content)
+	}
+	for _, leak := range []string{"base64", "data:image", "late_image_ref", blob} {
+		if strings.Contains(content, leak) {
+			t.Fatalf("rendered transcript leaked %q:\n%s", leak, content)
+		}
+	}
+}
+
+func TestTranscriptImageLabelMultiple(t *testing.T) {
+	history := readFileImageHistory(
+		client.ContentPart{Type: client.ContentPartText, Text: "Image files: photo.jpg, b.png"},
+		client.ContentPart{Type: client.ContentPartImageRef, ImageRef: strings.Repeat("a", 64) + ".jpg", ImageName: "photo.jpg", ImageWidth: 500, ImageHeight: 281},
+		client.ContentPart{Type: client.ContentPartImageRef, ImageRef: strings.Repeat("b", 64) + ".png", ImageName: "b.png", ImageWidth: 10, ImageHeight: 10},
+	)
+	content := renderTranscriptContent(t, history)
+	if !strings.Contains(content, "↳ image: photo.jpg (500x281), b.png (10x10)") {
+		t.Fatalf("missing joined image label in:\n%s", content)
+	}
+}
+
+func TestTranscriptImageLabelFallsBackToBlobName(t *testing.T) {
+	history := readFileImageHistory(
+		client.ContentPart{Type: client.ContentPartImageRef, ImageRef: "deadbeef.jpg"},
+	)
+	content := renderTranscriptContent(t, history)
+	if !strings.Contains(content, "↳ image: deadbeef.jpg") {
+		t.Fatalf("missing fallback image label in:\n%s", content)
+	}
+	if strings.Contains(content, "↳ image: deadbeef.jpg (") {
+		t.Fatalf("fallback label rendered dimensions with zero dims:\n%s", content)
+	}
+}

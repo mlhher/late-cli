@@ -429,7 +429,7 @@ For non-coding use (specifically with a custom system prompt), you may also want
 | `--gemma-thinking` | Inject thinking tokens for Gemma 4 models |
 | `--subagent-max-turns <n>` | Set max turns per subagent (default: 500) |
 | `--append-system-prompt "..."` | Append text to the system prompt (e.g. further instructions) |
-| `--enable-images` | Treat models as supporting images (for non llama.cpp servers) |
+| `--enable-images` | Treat models as supporting images (for non llama.cpp servers); also gates whether images the agent reads with `read_file` or receives from MCP tools are attached |
 | `--save-subagent-histories` | Persist subagent conversation histories to disk |
 | `--max-async-subagents <n>` | Max subagents running at the same time (default: 1). Env: `LATE_MAX_ASYNC_SUBAGENTS` |
 | `--auto-switch-view-on-spawn` | Focus a newly spawned subagent's view automatically instead of pressing TAB (default: off; persist via `auto_switch_view_on_spawn` in `config.json`) |

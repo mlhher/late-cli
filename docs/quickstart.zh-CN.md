@@ -425,7 +425,7 @@ Late 的原生搜索工具会自动遵守你项目的 `.gitignore`，通过排�
 | `--gemma-thinking` | 为 Gemma 4 模型注入思考 token |
 | `--subagent-max-turns <n>` | 设置每个子智能体的最大轮次（默认：500） |
 | `--append-system-prompt "..."` | 在系统 prompt 附加文本（如：额外指令） |
-| `--enable-images` | 将模型视为支持图像（适用于非 llama.cpp 的服务器） |
+| `--enable-images` | 将模型视为支持图像（适用于非 llama.cpp 的服务器）；也决定智能体通过 `read_file` 读取的图像以及从 MCP 工具接收的图像是否会被附加 |
 | `--save-subagent-histories` | 将子智能体的对话记录持久化到磁盘 |
 | `--max-async-subagents <n>` | 同时运行的子智能体数量上限（默认：1）。环境变量：`LATE_MAX_ASYNC_SUBAGENTS` |
 | `--auto-switch-view-on-spawn` | 新子智能体创建时自动切换到其视图，无需按 TAB（默认：关闭；可通过 `config.json` 中的 `auto_switch_view_on_spawn` 持久化） |

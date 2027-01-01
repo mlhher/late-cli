@@ -152,7 +152,8 @@ During a response, Late checks reasoning and visible text separately. It skips t
 ## Persistence
 
 - **Root Session History:** Orchestrator conversation history is persisted to disk under `<sessionsDir>/<sessionID>.json` alongside a `.meta.json` sidecar for state resumption. The sidecar records the project directory where the session was started (`working_dir`), which `--continue-project` uses to scope resume to the current project — the git repository root of the working directory, falling back to the working directory itself outside a repository — with a same-file identity check so symlinked paths still match.
-- **Optional Subagent Histories:** Active subagent contexts are ephemeral in memory during execution. When enabled, subagent transcripts are persisted to `<sessionsDir>/<sessionID>/subagents/<childID>.json` for auditing and debugging.
+- **Optional Subagent Histories:** Active subagent contexts are ephemeral in memory during execution. When enabled, subagent transcripts are persisted to `<sessionsDir>/<sessionID>/subagents/<childID>.json` for auditing and debugging. Images a subagent reads are still written to `…/subagents/<childID>/images/` even when histories are disabled.
+- **Image Blobs:** Images the agent reads with `read_file`, or receives from an MCP tool, are downscaled to a 1568 px long edge and stored content-addressed under `<sessionsDir>/<sessionID>/images/<sha256>.<ext>` (`…/subagents/<childID>/images/` for subagents), capped at 100 images per session. History keeps only a `late_image_ref` part; `image_url` parts are materialised at request assembly, so the prompt prefix stays stable across turns. Blobs are removed with the session folder and swept when a rewind drops their last reference.
 - **Ephemeral Context vs. Disk Audit:** Workers do not leak their raw context into the orchestrator; debugging and post-mortem analysis rely on on-disk transcripts rather than an overloaded central KV cache.
 
 ---

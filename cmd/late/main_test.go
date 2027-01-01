@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,6 +139,29 @@ func assertFileExists(t *testing.T, path string) {
 	}
 }
 
+// captureTestStderr runs fn while redirecting os.Stderr to a pipe and returns
+// everything written during fn. Used to pin that warnings reach stderr and
+// that the session-not-found path does not print there twice.
+func captureTestStderr(t *testing.T, fn func()) string {
+	t.Helper()
+
+	orig := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	os.Stderr = w
+	done := make(chan []byte, 1)
+	go func() {
+		buf, _ := io.ReadAll(r)
+		done <- buf
+	}()
+	fn()
+	_ = w.Close()
+	os.Stderr = orig
+	return string(<-done)
+}
+
 func TestHandleSessionDelete_RemovesSubagentFolder(t *testing.T) {
 	tmp := injectSessionDir(t)
 
@@ -153,7 +178,9 @@ func TestHandleSessionDelete_RemovesSubagentFolder(t *testing.T) {
 
 	metaB, historyB := writeTestSession(t, tmp, "session-20250102-999999")
 
-	handleSessionDelete("session-20250101-123456")
+	if err := handleSessionDelete("session-20250101-123456"); err != nil {
+		t.Fatalf("handleSessionDelete() = %v, want nil", err)
+	}
 
 	// Session A: meta, history, and the entire subagent folder are all gone.
 	assertFileGone(t, metaA)
@@ -170,10 +197,94 @@ func TestHandleSessionDelete_LegacyFlatSession(t *testing.T) {
 
 	metaC, historyC := writeTestSession(t, tmp, "session-20250103-000000")
 
-	handleSessionDelete("session-20250103-000000")
+	if err := handleSessionDelete("session-20250103-000000"); err != nil {
+		t.Fatalf("handleSessionDelete() = %v, want nil", err)
+	}
 
 	assertFileGone(t, metaC)
 	assertFileGone(t, historyC)
+}
+
+// TestHandleSessionDelete_MissingHistoryFileIsNotAnError guards the case that
+// used to kill the process: an already-missing history file must count as
+// success, and the meta file (the index entry) must still be removed.
+func TestHandleSessionDelete_MissingHistoryFileIsNotAnError(t *testing.T) {
+	tmp := injectSessionDir(t)
+
+	const id = "session-20250104-000000"
+	metaD, historyD := writeTestSession(t, tmp, id)
+	if err := os.Remove(historyD); err != nil {
+		t.Fatalf("removing history file: %v", err)
+	}
+
+	if err := handleSessionDelete(id); err != nil {
+		t.Fatalf("handleSessionDelete() = %v, want nil when the history file is already gone", err)
+	}
+
+	assertFileGone(t, metaD)
+}
+
+// TestHandleSessionDelete_FolderRemovalErrorWarnsAndContinues guards that an
+// undeletable session folder does not make the whole session undeletable: the
+// folder removal itself fails — RemoveSessionFolder's own SessionDir lookup is
+// stubbed to error, so this does not depend on directory permissions and also
+// runs when the test process is root — while the history and meta deletions
+// still run, the failure is a warning on stderr, and the call reports success
+// so the exit code stays 0.
+func TestHandleSessionDelete_FolderRemovalErrorWarnsAndContinues(t *testing.T) {
+	tmp := injectSessionDir(t)
+
+	const id = "session-20250107-000000"
+	metaPath, historyPath := writeTestSession(t, tmp, id)
+
+	// Match on the caller rather than counting calls, so the stub breaks only
+	// the folder removal and leaves the other SessionDir lookups (meta load,
+	// meta path) working.
+	session.SessionDir = func() (string, error) {
+		if pc, _, _, ok := runtime.Caller(1); ok {
+			if fn := runtime.FuncForPC(pc); fn != nil && strings.HasSuffix(fn.Name(), "session.RemoveSessionFolder") {
+				return "", errors.New("injected session dir failure")
+			}
+		}
+		return tmp, nil
+	}
+
+	stderr := captureTestStderr(t, func() {
+		if err := handleSessionDelete(id); err != nil {
+			t.Errorf("handleSessionDelete() = %v, want nil: an undeletable session folder must only warn", err)
+		}
+	})
+
+	if !strings.Contains(stderr, "Warning: Failed to delete session folder:") {
+		t.Errorf("stderr = %q, want a warning that the session folder could not be deleted", stderr)
+	}
+
+	// History and meta are gone even though the folder removal failed.
+	assertFileGone(t, historyPath)
+	assertFileGone(t, metaPath)
+}
+
+// TestHandleSessionDelete_UnknownSessionReturnsError guards that an unknown ID
+// is reported to the caller as an error instead of exiting the process: the
+// test completing at all is the assertion that nothing called os.Exit. It also
+// pins that the not-found path leaves stderr to the caller's "Error: " line
+// instead of printing its own copy.
+func TestHandleSessionDelete_UnknownSessionReturnsError(t *testing.T) {
+	injectSessionDir(t)
+
+	stderr := captureTestStderr(t, func() {
+		err := handleSessionDelete("does-not-exist")
+		if err == nil {
+			t.Fatal(`handleSessionDelete("does-not-exist") = nil, want an error for an unknown session`)
+		}
+		if got, want := err.Error(), "session not found: does-not-exist"; got != want {
+			t.Errorf("handleSessionDelete() error = %q, want %q", got, want)
+		}
+	})
+
+	if strings.Contains(stderr, "Session not found") {
+		t.Errorf("stderr = %q, want no duplicate not-found line: the caller prints \"Error: <err>\"", stderr)
+	}
 }
 
 // TestResolveContinueSession_ReturnsGlobalLatest guards the --continue
@@ -1235,5 +1346,70 @@ func TestSubagentRegistryShellToolRoleSubagent(t *testing.T) {
 		if shell.Role != "Orchestrator" {
 			t.Errorf("orchestrator session shell tool role = %q, want Orchestrator", shell.Role)
 		}
+	}
+}
+
+// TestBuildRegistriesReadFileDescriptionFollowsVision guards the last wiring
+// seam of the vision probe: buildRegistries must hand read_file a live
+// capability probe in BOTH registries main() publishes — the orchestrator
+// session registry (probed through the session's client, so a /model switch
+// is honoured) and the shared subagent registry (probed through the root
+// client, since that registry has no session of its own). There is no /props
+// server behind BaseURL, so EnableImages is the only vision input: the
+// true/false rows cannot both pass vacuously.
+func TestBuildRegistriesReadFileDescriptionFollowsVision(t *testing.T) {
+	// Assert on the cap-bearing substring, derived from the constant, so a
+	// wording tweak in one place does not freeze the full sentence in three
+	// packages.
+	wantSub := fmt.Sprintf("up to %d images", common.MaxImagesPerSession)
+
+	cases := []struct {
+		name         string
+		enableImages bool
+	}{
+		{name: "vision enabled", enableImages: true},
+		{name: "vision disabled", enableImages: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxUserConfigDir(t)
+
+			c := client.NewClient(client.Config{BaseURL: "http://localhost:0", EnableImages: tc.enableImages})
+			if got := c.SupportsVision(); got != tc.enableImages {
+				t.Fatalf("fixture client SupportsVision() = %v, want %v", got, tc.enableImages)
+			}
+
+			sess, subagentRegistry, _ := buildRegistries(
+				c,
+				filepath.Join(t.TempDir(), "session-x.json"),
+				nil,  // history
+				"",   // systemPrompt
+				true, // useTools
+				map[string]bool{"read_file": true},
+				nil, // enabledExternalTools
+				nil, // mcpTools
+				nil, // inlineTools
+				false,
+			)
+
+			registries := []struct {
+				name string
+				reg  *tool.Registry
+			}{
+				{"orchestrator session registry", sess.Registry},
+				{"shared subagent registry", subagentRegistry},
+			}
+			for _, r := range registries {
+				readFile := r.reg.Get("read_file")
+				if readFile == nil {
+					t.Fatalf("%s: expected read_file to be registered", r.name)
+				}
+				desc := readFile.Description()
+				if got := strings.Contains(desc, wantSub); got != tc.enableImages {
+					t.Errorf("%s: read_file description contains the image cap substring %q = %v, want %v (description: %q)", r.name, wantSub, got, tc.enableImages, desc)
+				}
+			}
+		})
 	}
 }
